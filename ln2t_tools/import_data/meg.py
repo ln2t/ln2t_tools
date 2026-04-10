@@ -10,6 +10,7 @@ import re
 import shutil
 import fnmatch
 import os
+import sys
 from pathlib import Path
 from typing import List, Optional, Dict, Any, Tuple, Set
 from collections import defaultdict
@@ -20,9 +21,9 @@ logger = logging.getLogger(__name__)
 
 # Suppress verbose mne and mne_bids output
 try:
-    import mne
-    from mne_bids import write_raw_bids, BIDSPath
-    import mne_bids.write  # For patching FIFF split size
+    import mne  # type: ignore
+    from mne_bids import write_raw_bids, BIDSPath  # type: ignore
+    import mne_bids.write  # type: ignore  # For patching FIFF split size
     mne.set_log_level('ERROR')
     logging.getLogger('mne_bids').setLevel(logging.ERROR)
     logging.getLogger('mne').setLevel(logging.ERROR)
@@ -37,6 +38,515 @@ except ImportError:
     logger.warning("MNE-Python and mne-bids not available. Install with: pip install mne mne-bids")
 
 
+def prompt_user_for_duplicate(files: List[Path]) -> Path:
+    """Prompt user to choose between duplicate files.
+    
+    Only prompts if stdin is a TTY (interactive environment).
+    Falls back silently to first file if not interactive.
+    
+    Parameters
+    ----------
+    files : List[Path]
+        List of duplicate file paths (should have 2+ files)
+    
+    Returns
+    -------
+    Path
+        The file chosen by the user, or first file if non-interactive
+    """
+    # Check if stdin is a TTY (interactive terminal)
+    if not sys.stdin.isatty():
+        logger.debug(f"Non-interactive environment: silently choosing {files[0].name}")
+        return files[0]
+    
+    # Display options
+    print(f"\n⚠️  Duplicate files with same preference level found:")
+    for idx, fpath in enumerate(files, 1):
+        print(f"  {idx}. {fpath.name}")
+    
+    # Loop until valid selection
+    while True:
+        try:
+            response = input(f"\nWhich file to keep? Enter 1-{len(files)}: ").strip()
+            choice = int(response)
+            if 1 <= choice <= len(files):
+                selected = files[choice - 1]
+                print(f"✓ Selected: {selected.name}\n")
+                return selected
+            else:
+                print(f"Invalid choice. Please enter 1-{len(files)}.")
+        except ValueError:
+            print(f"Invalid input. Please enter a number 1-{len(files)}.")
+
+
+def get_fif_header_info(file_path: Path) -> Optional[Dict[str, Any]]:
+    """Extract metadata from FIF file header without loading full data.
+    
+    Reads only the FIF header to extract:
+    - file_id: Machine/system identifier for split file detection
+    - meas_date: Recording timestamp
+    - n_samples: Total samples in file
+    - sfreq: Sampling frequency
+    - n_channels: Number of channels
+    
+    This is fast (header only) and helps identify genuine split files vs duplicates.
+    
+    Parameters
+    ----------
+    file_path : Path
+        Path to FIF file
+    
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        Dictionary with header info, or None if read failed
+    """
+    if not MNE_AVAILABLE:
+        return None
+    
+    try:
+        raw = mne.io.read_raw_fif(file_path, preload=False, allow_maxshield=True, verbose=False)
+        
+        file_id = raw.info.get('file_id', {})
+        meas_date = raw.info.get('meas_date')
+        
+        # Convert datetime to string for hashing
+        meas_date_str = None
+        if meas_date:
+            if isinstance(meas_date, datetime):
+                meas_date_str = meas_date.isoformat()
+            elif isinstance(meas_date, date):
+                meas_date_str = meas_date.isoformat()
+        
+        # Extract split structure info (first_samps and last_samps)
+        first_samps = getattr(raw, '_first_samps', None)
+        last_samps = getattr(raw, '_last_samps', None)
+        
+        return {
+            'file_id': file_id,
+            'meas_date': meas_date_str,
+            'n_samples': raw.n_times,
+            'sfreq': raw.info.get('sfreq'),
+            'n_channels': len(raw.ch_names),
+            'duration_sec': raw.times[-1] if len(raw.times) > 0 else 0,
+            'first_samps': first_samps,
+            'last_samps': last_samps,
+            'is_primary': first_samps is not None and len(first_samps) > 1,
+            'n_parts': len(first_samps) if first_samps is not None else 1,
+        }
+    except Exception as e:
+        logger.warning(f"Failed to read FIF header from {file_path.name}: {e}")
+        return None
+
+
+def inspect_fif_header(fif_path: Path, verbose: bool = True) -> Optional[Dict[str, Any]]:
+    """Inspect and display detailed FIF header information for debugging.
+    
+    Shows all relevant metadata for understanding split files and duplicates:
+    - file_id fields (version, machine_id, secs, usecs) - SAME for split parts
+    - Duration and samples - DIFFERENT for each split part
+    - Whether file is detected as part of split series
+    
+    Parameters
+    ----------
+    fif_path : Path
+        Path to FIF file
+    verbose : bool
+        If True, print detailed information to logger
+    
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        Dictionary with detailed header information, or None if read failed
+    """
+    if not MNE_AVAILABLE:
+        logger.warning(f"MNE not available - cannot inspect {fif_path.name}")
+        return None
+    
+    try:
+        raw = mne.io.read_raw_fif(fif_path, preload=False, allow_maxshield=True, verbose=False)
+        
+        file_id = raw.info.get('file_id', {})
+        meas_date = raw.info.get('meas_date')
+        
+        result = {
+            'filename': fif_path.name,
+            'meas_date': str(meas_date) if meas_date else None,
+            'duration_sec': raw.times[-1] if len(raw.times) > 0 else 0,
+            'n_samples': raw.n_times,
+            'n_channels': len(raw.ch_names),
+            'sfreq': raw.info.get('sfreq'),
+            'file_id': file_id,
+        }
+        
+        if verbose:
+            logger.info(f"FIF Header: {fif_path.name}")
+            logger.info(f"  Meas date: {result['meas_date']}")
+            logger.info(f"  Duration: {result['duration_sec']:.1f}s")
+            logger.info(f"  Samples: {result['n_samples']:,}")
+            logger.info(f"  Channels: {result['n_channels']}")
+            logger.info(f"  Sfreq: {result['sfreq']} Hz")
+            
+            if file_id:
+                logger.info(f"  File ID:")
+                for key, value in file_id.items():
+                    logger.info(f"    {key}: {value}")
+            
+            # Check for split part information stored by MNE
+            if hasattr(raw, '_first_samps') and hasattr(raw, '_last_samps'):
+                logger.info(f"  Split info (internal):")
+                logger.info(f"    First samples: {raw._first_samps}")
+                logger.info(f"    Last samples: {raw._last_samps}")
+        
+        return result
+        
+    except Exception as e:
+        if verbose:
+            logger.warning(f"Failed to inspect FIF header from {fif_path.name}: {e}")
+        return None
+
+
+def identify_primary_files(fif_files: List[Path], interactive: bool = False) -> Tuple[List[Path], int]:
+    """Identify and filter FIF files by separating PRIMARY, SECONDARY, and STANDALONE.
+    
+    Algorithm - Three-phase approach:
+    
+    PHASE 1: Classify files by split structure
+    - PRIMARY: len(first_samps) > 1 (split group headers)
+    - OTHER: len(first_samps) == 1 (SECONDARY or STANDALONE)
+    
+    PHASE 2: Process PRIMARY files
+    - Group by fingerprint (meas_date, first_samps_tuple)
+    - For each group: keep preferred suffix variant (underscore > dash > none)
+    - SECONDARY files linked to excluded PRIMARY are also excluded
+    
+    PHASE 3: Process STANDALONE files (not linked to any PRIMARY)
+    - Group by fingerprint (meas_date, first_samps_tuple)
+    - For each group: keep preferred suffix variant (underscore > dash > none)
+    
+    Result: PRIMARY (kept) + STANDALONE (kept) + SECONDARY (all kept PRIMARY's parts)
+    
+    Parameters
+    ----------
+    fif_files : List[Path]
+        List of FIF file paths
+    interactive : bool
+        If True, prompt user when duplicate files have same preference level
+    List[Path]
+        List of files to process (duplicates removed, relationships preserved)
+    """
+    if not MNE_AVAILABLE:
+        logger.warning("MNE not available, cannot identify primary files intelligently. Keeping all files.")
+        return list(fif_files), 0
+    
+    # Read headers for all files
+    file_headers = {}
+    for fif_file in fif_files:
+        header_info = get_fif_header_info(fif_file)
+        if header_info:
+            file_headers[fif_file] = header_info
+        else:
+            # If we can't read header, keep the file
+            file_headers[fif_file] = None
+    
+    # Helper: Extract suffix type from filename
+    def get_filename_suffix_type(filename: str) -> str:
+        """Return suffix type: 'underscore', 'dash', or 'none'."""
+        stem = filename[:-4] if filename.endswith('.fif') else filename
+        
+        # Match underscore suffix: base_N
+        if re.search(r'^.+_\d+$', stem):
+            return 'underscore'
+        
+        # Match dash suffix: base-N
+        if re.search(r'^.+?-\d+$', stem):
+            return 'dash'
+        
+        # No numeric suffix
+        return 'none'
+    
+    # Helper: Create fingerprint from file metadata
+    def get_fingerprint(file_path: Path) -> tuple:
+        """Fingerprint = (meas_date, first_samps_tuple)."""
+        hdr = file_headers.get(file_path)
+        if not hdr:
+            return ('unknown', file_path.name)
+        
+        first_samps = hdr['first_samps']
+        first_samp_tuple = tuple(int(s) for s in first_samps) if first_samps is not None else ()
+        meas_date = hdr['meas_date'] or 'unknown'
+        
+        return (meas_date, first_samp_tuple)
+    
+    # Helper: Get preference level for a file
+    def get_preference_level(file_path: Path) -> int:
+        """Return preference level: 0 (underscore) > 1 (dash) > 2 (none)."""
+        suffix_type = get_filename_suffix_type(file_path.name)
+        if suffix_type == 'underscore':
+            return 0
+        elif suffix_type == 'dash':
+            return 1
+        else:
+            return 2
+    
+    # Helper: Process a group of files with same fingerprint
+    def process_duplicate_group(files_in_group: List[Path], interactive: bool = False) -> Path:
+        """Select best file from duplicates (underscore > dash > none).
+        
+        If interactive=True and files have same preference level, prompts user to choose.
+        """
+        if len(files_in_group) == 1:
+            return files_in_group[0]
+        
+        files_sorted = sorted(
+            files_in_group,
+            key=lambda f: (get_preference_level(f), f.name)
+        )
+        
+        # Check if top 2 files have same preference level
+        if len(files_sorted) >= 2:
+            level_1 = get_preference_level(files_sorted[0])
+            level_2 = get_preference_level(files_sorted[1])
+            
+            # If same preference level and interactive mode, ask user
+            if level_1 == level_2 and interactive:
+                canonical = prompt_user_for_duplicate(files_sorted)
+                logger.info(f"  → (user selected) {canonical.name} from {len(files_sorted)} duplicate(s)")
+                return canonical
+        
+        canonical = files_sorted[0]
+        
+        # Log duplicates in clean format: kept <-> excluded
+        if len(files_sorted) > 1:
+            kept = files_sorted[0].name
+            for excluded_file in files_sorted[1:]:
+                logger.info(f"  → {kept} <-> {excluded_file.name}")
+        
+        return canonical
+    
+    # Helper: Parse filename to extract base name, number, and separator
+    def parse_filename_with_number(filename: str) -> tuple:
+        """
+        Parse filename like 'base_1.fif' or 'base-2.fif'
+        Returns: (base_name, number, separator) or (None, None, None) if no number found
+        E.g., 'MEG_4157_RestEyesClosed-2.fif' -> ('MEG_4157_RestEyesClosed', 2, '-')
+        """
+        stem = filename[:-4] if filename.endswith('.fif') else filename
+        
+        # Try matching underscore: base_N
+        match = re.search(r'^(.+)_(\d+)$', stem)
+        if match:
+            return (match.group(1), int(match.group(2)), '_')
+        
+        # Try matching dash: base-N
+        match = re.search(r'^(.+?)-([\d]+)$', stem)
+        if match:
+            return (match.group(1), int(match.group(2)), '-')
+        
+        return (None, None, None)
+    
+    # Helper: Check if a file matches an excluded PRIMARY by filename pattern
+    def matches_excluded_primary(file_path: Path, excluded_primary_path: Path) -> bool:
+        """
+        Check if file matches excluded PRIMARY by filename pattern.
+        E.g., if excluding 'base-2.fif', files 'base-1.fif', 'base-3.fif', etc. match if same base/separator.
+        Also validate: same meas_date as excluded PRIMARY.
+        """
+        base_excl, num_excl, sep_excl = parse_filename_with_number(excluded_primary_path.name)
+        base_file, num_file, sep_file = parse_filename_with_number(file_path.name)
+        
+        # Must have parsed successfully
+        if base_excl is None or base_file is None:
+            return False
+        
+        # Must have same base name and separator
+        if base_excl != base_file or sep_excl != sep_file:
+            return False
+        
+        # Check meas_date match
+        hdr_excl = file_headers.get(excluded_primary_path)
+        hdr_file = file_headers.get(file_path)
+        
+        if not hdr_excl or not hdr_file:
+            return False
+        
+        # Must have same measurement date
+        if hdr_excl['meas_date'] != hdr_file['meas_date']:
+            return False
+        
+        # Match any numbered file with same base/separator/date
+        # (all parts of the same split group)
+        return True
+    
+    logger.info("Identifying duplicate files...")
+    
+    # ========== PHASE 1: Classify files by split structure ==========
+    primary_files = []
+    other_files = []
+    
+    for fif_file in sorted(fif_files):
+        hdr = file_headers.get(fif_file)
+        if hdr and hdr['first_samps'] is not None and len(hdr['first_samps']) > 1:
+            primary_files.append(fif_file)
+        else:
+            other_files.append(fif_file)
+    
+    # ========== PHASE 2: Process PRIMARY files ==========
+    # For PRIMARY files, duplicates are identified by:
+    # - Same meas_date AND
+    # - Same first_samps[0] (the main recording start point)
+    # We DON'T compare the entire first_samps array because split structure may vary
+    primary_by_fp = defaultdict(list)
+    for fif_file in primary_files:
+        hdr = file_headers.get(fif_file)
+        if hdr and hdr['first_samps'] is not None and len(hdr['first_samps']) > 0 and hdr['meas_date']:
+            # For PRIMARY, fingerprint = (meas_date, first_samps[0] only)
+            first_samp = int(hdr['first_samps'][0])
+            meas_date = hdr['meas_date']
+            fp = (meas_date, first_samp)  # Only first element for PRIMARY
+        else:
+            # No valid header, use filename as fallback
+            fp = ('unknown', fif_file.name)
+        primary_by_fp[fp].append(fif_file)
+    
+    kept_primary_files = set()  # Use set to track by path
+    excluded_primary_files = set()  # Use set to track excluded PRIMARY files
+    
+    for fp, files_in_group in primary_by_fp.items():
+        canonical = process_duplicate_group(files_in_group, interactive=interactive)
+        kept_primary_files.add(canonical)
+        # Track files that were excluded from this group
+        for fif_file in files_in_group:
+            if fif_file != canonical:
+                excluded_primary_files.add(fif_file)
+    
+
+    
+    # ========== PHASE 3: Link SECONDARY files to KEPT PRIMARY ==========
+    # Kept PRIMARY files are form: base_X.fif (underscore)
+    # Their SECONDARY files are form: base_X-N.fif (dash pattern)
+    # SECONDARY candidate = len(first_samps) == 1 with valid meas_date
+    # - If matches kept PRIMARY (same base, dash pattern, same date) → KEPT
+    # - If duplicate of kept SECONDARY (same first_samps[0] + meas_date) → EXCLUDED
+    # - Otherwise → STANDALONE
+    # Non-SECONDARY files → STANDALONE
+    
+    # Build map of kept PRIMARY files: base_stem -> meas_date
+    kept_primary_map = {}
+    for kept_primary in kept_primary_files:
+        hdr = file_headers.get(kept_primary)
+        if hdr and hdr['meas_date']:
+            stem = kept_primary.name[:-4]  # Remove .fif extension
+            kept_primary_map[stem] = hdr['meas_date']
+    
+    secondary_files = []
+    standalone_files = []
+    excluded_secondary_files = []
+    
+    # First pass: identify SECONDARY files linked to kept PRIMARY
+    for fif_file in other_files:
+        hdr = file_headers.get(fif_file)
+        
+        # Check if this is a SECONDARY candidate
+        is_secondary_candidate = (hdr and hdr['meas_date'] and 
+                                 hdr['first_samps'] is not None and 
+                                 len(hdr['first_samps']) == 1)
+        
+        if not is_secondary_candidate:
+            # Not a SECONDARY candidate, treat as STANDALONE
+            standalone_files.append(fif_file)
+            continue
+        
+        # It's a SECONDARY candidate - check if matches a kept PRIMARY
+        matched_to_kept = False
+        
+        # Parse filename to check for dash pattern
+        base_file, num_file, sep_file = parse_filename_with_number(fif_file.name)
+        
+        if base_file and sep_file == '-':
+            for primary_stem, primary_meas_date in kept_primary_map.items():
+                # Parse the kept primary's stem
+                primary_base, primary_num, primary_sep = parse_filename_with_number(primary_stem + ".fif")
+                
+                # Match if: same base + primary has underscore + file has dash + same meas_date
+                if (base_file == primary_base and 
+                    primary_sep == '_' and 
+                    hdr and hdr['meas_date'] == primary_meas_date):
+                    secondary_files.append(fif_file)
+                    logger.debug(f"  SECONDARY (kept): {fif_file.name} -> linked to {primary_stem}.fif")
+                    matched_to_kept = True
+                    break
+        
+        # If not linked to a kept PRIMARY, it will be checked for duplicates in second pass
+        if not matched_to_kept:
+            standalone_files.append(fif_file)  # Tentatively treat as standalone
+    
+    # Second pass: among tentatively-standalone SECONDARY candidates, find duplicates of kept SECONDARY files
+    # A duplicate SECONDARY has same first_samps[0] and meas_date as a kept SECONDARY
+    for fif_file in list(standalone_files):
+        hdr = file_headers.get(fif_file)
+        
+        # Check if this is a SECONDARY candidate
+        is_secondary_candidate = (hdr and hdr['meas_date'] and 
+                                 hdr['first_samps'] is not None and 
+                                 len(hdr['first_samps']) == 1)
+        
+        if not is_secondary_candidate or not hdr:
+            continue  # Not a SECONDARY candidate, keep as standalone
+        
+        # Check if it's a duplicate of any kept SECONDARY
+        first_samp = int(hdr['first_samps'][0])
+        meas_date = hdr['meas_date']
+        candidate_fp = (first_samp, meas_date)
+        
+        is_duplicate = False
+        for kept_sec in secondary_files:
+            kept_hdr = file_headers.get(kept_sec)
+            if kept_hdr and kept_hdr['first_samps'] is not None and len(kept_hdr['first_samps']) == 1:
+                kept_first_samp = int(kept_hdr['first_samps'][0])
+                kept_meas_date = kept_hdr['meas_date']
+                kept_fp = (kept_first_samp, kept_meas_date)
+                
+                if candidate_fp == kept_fp:
+                    is_duplicate = True
+                    break
+        
+        if is_duplicate:
+            # Move from standalone to excluded_secondary
+            standalone_files.remove(fif_file)
+            excluded_secondary_files.append(fif_file)
+            logger.debug(f"  SECONDARY (excluded - duplicate): {fif_file.name}")
+    
+
+    
+    # ========== PHASE 4: Process STANDALONE files ==========
+    standalone_by_fp = defaultdict(list)
+    for fif_file in standalone_files:
+        fp = get_fingerprint(fif_file)
+        standalone_by_fp[fp].append(fif_file)
+    
+    kept_standalone_files = []
+    
+    for fp, files_in_group in standalone_by_fp.items():
+        canonical = process_duplicate_group(files_in_group, interactive=interactive)
+        kept_standalone_files.append(canonical)
+    
+
+    
+    # ========== PHASE 5: Combine results ==========
+    # Result = PRIMARY (kept) + STANDALONE (kept)
+    # SECONDARY files are NOT converted (only used for linked detection)
+    # EXCLUDED: PRIMARY (duplicates), SECONDARY (all), STANDALONE (duplicates)
+    files_to_keep = list(kept_primary_files) + kept_standalone_files
+    
+    # Count split groups based on first_samps metadata (kept PRIMARY files only)
+    split_group_count = sum(1 for kp in kept_primary_files 
+                           if (file_headers.get(kp, {}).get('first_samps') is not None 
+                           and len(file_headers.get(kp, {}).get('first_samps', [])) > 1))
+    
+    return files_to_keep, split_group_count
+
+
 class ConversionStats:
     """Track conversion statistics for reporting."""
     
@@ -44,18 +554,31 @@ class ConversionStats:
         self.total_files = 0
         self.converted = 0
         self.skipped = 0
+        self.excluded = 0
         self.failed = 0
         self.task_counts = defaultdict(int)
         self.failed_files = []
     
     def add_file(self, task: str, status: str, filename: str = ""):
-        """Record a file conversion."""
+        """Record a file conversion.
+        
+        Parameters
+        ----------
+        task : str
+            Task name associated with the file
+        status : str
+            File status: 'converted', 'skipped', 'excluded', or 'failed'
+        filename : str
+            Optional filename for logging/tracking
+        """
         self.total_files += 1
         if status == 'converted':
             self.converted += 1
             self.task_counts[task] += 1
         elif status == 'skipped':
             self.skipped += 1
+        elif status == 'excluded':
+            self.excluded += 1
         elif status == 'failed':
             self.failed += 1
             if filename:
@@ -77,7 +600,7 @@ def load_meg_config(config_path: Optional[Path], sourcedata_dir: Path) -> Dict[s
     Returns
     -------
     Dict[str, Any]
-        Configuration dictionary
+        Configuration dictionary with optional 'exclude_patterns' field
     """
     if config_path is None:
         # Auto-detect from sourcedata/configs/
@@ -93,7 +616,16 @@ def load_meg_config(config_path: Optional[Path], sourcedata_dir: Path) -> Dict[s
     if 'file_patterns' not in config:
         raise ValueError("Configuration must contain 'file_patterns' section")
     
-    logger.info(f"Loaded MEG configuration from {config_path}")
+    # Ensure optional exclude_patterns is a list (defaults to empty if missing)
+    if 'exclude_patterns' not in config:
+        config['exclude_patterns'] = []
+    elif not isinstance(config['exclude_patterns'], list):
+        raise ValueError("'exclude_patterns' must be a list of wildcard patterns")
+    
+    if config['exclude_patterns']:
+        logger.info(f"Loaded MEG configuration from {config_path} (exclude_patterns: {len(config['exclude_patterns'])} pattern(s))")
+    else:
+        logger.info(f"Loaded MEG configuration from {config_path}")
     return config
 
 
@@ -153,25 +685,40 @@ def load_participants_mapping(participants_file: Path) -> Dict[str, str]:
     return mapping
 
 
-def extract_derivative_info(filename: str) -> Optional[Tuple[str, str]]:
-    """Detect and extract MaxFilter processing information from filename.
+def _extract_base_name_and_suffix(filename: str, with_proc: bool = False) -> Tuple[str, Optional[str]]:
+    """Extract base name and optional proc suffix from a filename.
     
-    Strips recognized suffixes and builds the base filename. Handles multiple
-    suffixes (e.g., chessboard2_mc_ave.fif -> chessboard2.fif, "mc-ave").
+    Used by split detection to group files by their base name and processing label.
     
     Parameters
     ----------
     filename : str
-        FIF filename to check
+        FIF filename
+    with_proc : bool
+        If True, also extract proc label (e.g., "tsss-mc"). If False, ignore proc labels.
     
     Returns
     -------
-    Optional[Tuple[str, str]]
-        (base_filename, proc_label) if derivative detected, None if raw file
+    Tuple[str, Optional[str]]
+        (base_name, proc_label) where proc_label is None if with_proc=False
     """
     stem = Path(filename).stem
     
-    # Recognized MaxFilter suffixes in order of priority
+    # FIRST: Remove trailing split suffix if present (e.g., _sss-2)
+    # This is for Pattern 2: base_sss-2.fif
+    split_after_proc = re.match(r'^(.+)-\d+$', stem)
+    if split_after_proc:
+        stem = split_after_proc.group(1)
+    
+    if not with_proc:
+        # Also remove leading split suffix if present (e.g., -1_sss becomes just sss part)
+        # This is for Pattern 1: base-1_sss.fif
+        split_before_proc = re.match(r'^(.+?)-\d+(.*)$', stem)
+        if split_before_proc:
+            stem = split_before_proc.group(1) + split_before_proc.group(2)
+        return (stem, None)
+    
+    # Extract proc label
     derivative_suffixes = [
         ('_tsss', 'tsss'),
         ('_sss', 'sss'),
@@ -197,15 +744,73 @@ def extract_derivative_info(filename: str) -> Optional[Tuple[str, str]]:
         if not found_match:
             break
     
+    # FINALLY: Remove any remaining leading split suffix (e.g., -1 or -2)
+    # This is for Pattern 1: base-1_sss.fif where base_name is extracted after removing _sss
+    split_before_proc = re.match(r'^(.+?)-\d+$', current_stem)
+    if split_before_proc:
+        current_stem = split_before_proc.group(1)
+    
     if found_suffixes:
-        # Combine multiple proc labels with hyphens, avoiding duplicates
         unique_labels = []
         for label in found_suffixes:
             if label not in unique_labels:
                 unique_labels.append(label)
         proc_label = '-'.join(unique_labels)
-        base_filename = current_stem + '.fif'
-        return (base_filename, proc_label)
+        return (current_stem, proc_label)
+    
+    return (stem, None)
+
+
+def extract_derivative_info(filename: str) -> Optional[Tuple[str, str]]:
+    """Detect and extract MaxFilter processing information from filename.
+    
+    Strips recognized suffixes and builds the base filename. Handles multiple
+    suffixes (e.g., chessboard2_mc_ave.fif -> chessboard2.fif, "mc-ave").
+    Also handles split file suffixes (e.g., file_tsss_mc-1.fif, file-1_tsss_mc.fif).
+    
+    Parameters
+    ----------
+    filename : str
+        FIF filename to check
+    
+    Returns
+    -------
+    Optional[Tuple[str, str]]
+        (base_filename, proc_label) if derivative detected, None if raw file
+    """
+    base_name, proc_label = _extract_base_name_and_suffix(filename, with_proc=True)
+    
+    if proc_label is None:
+        return None
+    
+    base_filename = base_name + '.fif'
+    return (base_filename, proc_label)
+
+
+def should_exclude_file(filename: str, exclude_patterns: List[str]) -> Optional[str]:
+    """Check if a file should be excluded based on configured patterns.
+    
+    Performs case-insensitive wildcard matching against exclude patterns.
+    
+    Parameters
+    ----------
+    filename : str
+        FIF filename to check
+    exclude_patterns : List[str]
+        List of wildcard patterns (e.g., '*test*', '*demo*')
+    
+    Returns
+    -------
+    Optional[str]
+        Matched pattern if file should be excluded, None otherwise
+    """
+    if not exclude_patterns:
+        return None
+    
+    filename_lower = filename.lower()
+    for pattern in exclude_patterns:
+        if fnmatch.fnmatch(filename_lower, pattern.lower()):
+            return pattern
     
     return None
 
@@ -234,12 +839,7 @@ def detect_split_files(fif_files: List[Path]) -> Dict[Path, List[Path]]:
         if fif_path in processed:
             continue
         
-        stem = fif_path.stem
-        match = re.match(r'^(.+?)(?:-\d+)?$', stem)
-        if not match:
-            continue
-        
-        base_name = match.group(1)
+        base_name, _ = _extract_base_name_and_suffix(fif_path.name, with_proc=False)
         parent_dir = fif_path.parent
         base_file = parent_dir / f"{base_name}.fif"
         
@@ -269,7 +869,7 @@ def detect_split_files(fif_files: List[Path]) -> Dict[Path, List[Path]]:
     return split_groups
 
 
-def detect_derivative_split_files(deriv_files: List[Path]) -> Dict[Path, List[Path]]:
+def detect_derivative_split_files(deriv_files: List[Path]) -> Tuple[Dict[Path, List[Path]], set]:
     """Detect and group multi-part derivative FIFF files.
     
     For derivatives like NAP-1_tsss_mc.fif, NAP-2_tsss_mc.fif, we need to:
@@ -288,8 +888,8 @@ def detect_derivative_split_files(deriv_files: List[Path]) -> Dict[Path, List[Pa
     
     Returns
     -------
-    Dict[Path, List[Path]]
-        Mapping of primary file -> list of all parts in order
+    Tuple[Dict[Path, List[Path]], set]
+        (mapping of primary file -> list of all parts in order, set of all files in split groups)
     """
     split_groups = {}
     processed = set()
@@ -298,19 +898,10 @@ def detect_derivative_split_files(deriv_files: List[Path]) -> Dict[Path, List[Pa
     # Group derivatives by (base_name, proc_label)
     deriv_groups = defaultdict(list)
     for deriv_file in deriv_files:
-        deriv_info = extract_derivative_info(deriv_file.name)
-        if deriv_info is None:
-            continue
-        base_filename, proc_label = deriv_info
+        base_name, proc_label = _extract_base_name_and_suffix(deriv_file.name, with_proc=True)
         
-        # Extract base name without split suffix
-        # NAP.fif or NAP-1.fif -> NAP
-        base_stem = Path(base_filename).stem
-        base_match = re.match(r'^(.+?)(?:-\d+)?$', base_stem)
-        if base_match:
-            base_name = base_match.group(1)
-        else:
-            base_name = base_stem
+        if proc_label is None:
+            continue
         
         key = (base_name, proc_label)
         deriv_groups[key].append(deriv_file)
@@ -320,39 +911,68 @@ def detect_derivative_split_files(deriv_files: List[Path]) -> Dict[Path, List[Pa
         if len(files) <= 1:
             continue
         
-        # Try pattern: NAP_proc.fif, NAP-1_proc.fif, NAP-2_proc.fif
         proc_suffix = proc_label.replace('-', '_')
         parent_dir = files[0].parent
+        
+        parts = []
+        
+        # Try pattern 1: base_proc.fif, base-1_proc.fif, base-2_proc.fif (split BEFORE proc)
+        # This is the preferred pattern. Can have base file or just -1, -2, etc.
         base_file = parent_dir / f"{base_name}_{proc_suffix}.fif"
         
+        pattern1_parts = []
         if base_file in deriv_files_set:
-            primary = base_file
-        else:
-            # Use first numbered file as primary
-            primary = parent_dir / f"{base_name}-1_{proc_suffix}.fif"
-            if primary not in deriv_files_set:
-                continue
+            pattern1_parts.append(base_file)
         
-        # Collect all parts
-        parts = []
-        if base_file in deriv_files_set:
-            parts.append(base_file)
-        
+        # Look for split parts (-1, -2, etc.) regardless of whether base exists
         idx = 1
         while True:
             next_part = parent_dir / f"{base_name}-{idx}_{proc_suffix}.fif"
             if next_part in deriv_files_set:
-                parts.append(next_part)
+                pattern1_parts.append(next_part)
                 idx += 1
             else:
                 break
         
+        if len(pattern1_parts) > 1:
+            parts = pattern1_parts
+        
+        # If pattern 1 didn't find splits, try pattern 2: base_proc-1.fif, base_proc-2.fif (split AFTER proc)
+        if not parts:
+            base_file_p2 = parent_dir / f"{base_name}_{proc_suffix}-1.fif"
+            
+            if base_file_p2 in deriv_files_set:
+                pattern2_parts = []
+                
+                # Check if there's also a base file without split suffix
+                base_without_split = parent_dir / f"{base_name}_{proc_suffix}.fif"
+                if base_without_split in deriv_files_set:
+                    pattern2_parts.append(base_without_split)
+                
+                idx = 1
+                while True:
+                    next_part = parent_dir / f"{base_name}_{proc_suffix}-{idx}.fif"
+                    if next_part in deriv_files_set:
+                        pattern2_parts.append(next_part)
+                        idx += 1
+                    else:
+                        break
+                
+                if len(pattern2_parts) > 1:
+                    parts = pattern2_parts
+        
+        # Create split group if we found parts
         if len(parts) > 1:
             split_groups[parts[0]] = parts
-            processed.update(parts)
-            logger.debug(f"  Detected derivative split: {base_name}_{proc_suffix} ({len(parts)} parts)")
+            # CRITICAL: Exclude ALL files in this (base_name, proc_label) group from primary processing
+            processed.update(files)
+            
+            # Check if there are alternative pattern files in the group
+            alternative_files = [f for f in files if f not in parts]
+            if alternative_files:
+                logger.info(f"Consolidated: {base_name}_{proc_label} - multiple naming patterns detected")
     
-    return split_groups
+    return split_groups, processed
 
 
 
@@ -397,10 +1017,11 @@ def match_file_pattern(filename: str, patterns: List[Dict[str, Any]]) -> Optiona
     return None
 
 
-def extract_run_from_filename(filename: str, extraction_method: str = "last_digits") -> Optional[int]:
+def extract_run_from_filename(filename: str, extraction_method: str = "last_digits", meg_id: Optional[str] = None) -> Optional[int]:
     """Extract run number from filename.
     
     Excludes split file patterns (e.g., -1.fif, -2.fif).
+    Rejects if the extracted number matches the meg_id.
     
     Parameters
     ----------
@@ -408,6 +1029,8 @@ def extract_run_from_filename(filename: str, extraction_method: str = "last_digi
         FIF filename
     extraction_method : str
         Method to use: "last_digits", "first_digits", or "none"
+    meg_id : Optional[str]
+        MEG ID to exclude from run number extraction
     
     Returns
     -------
@@ -429,9 +1052,20 @@ def extract_run_from_filename(filename: str, extraction_method: str = "last_digi
         return None
     
     if extraction_method == "first_digits":
-        return int(matches[0])
+        candidate = int(matches[0])
     else:  # "last_digits" or default
-        return int(matches[-1])
+        candidate = int(matches[-1])
+    
+    # Reject if it matches the meg_id
+    if meg_id is not None:
+        try:
+            meg_id_num = int(meg_id)
+            if candidate == meg_id_num:
+                return None
+        except (ValueError, TypeError):
+            pass
+    
+    return candidate
 
 
 def find_meg_folder(meg_source_dir: Path, meg_id: str) -> Optional[Path]:
@@ -472,6 +1106,29 @@ def find_meg_folder(meg_source_dir: Path, meg_id: str) -> Optional[Path]:
             return item
     
     return None
+
+
+def has_fif_files_in_folder(folder: Path) -> bool:
+    """Check if FIF files exist directly in a folder (non-recursive).
+    
+    Used to detect legacy MEG data without session subdirectories where
+    FIF files are stored directly in the meg_XXXX/ folder.
+    
+    Parameters
+    ----------
+    folder : Path
+        Path to folder to check
+    
+    Returns
+    -------
+    bool
+        True if one or more .fif files found directly in folder
+    """
+    if not folder.exists():
+        return False
+    
+    fif_files = list(folder.glob("*.fif"))
+    return len(fif_files) > 0
 
 
 def auto_detect_sessions(source_dir: Path) -> List[Tuple[str, Optional[str]]]:
@@ -531,7 +1188,7 @@ def find_fine_calibration_file(
         return None
     
     if calibration_system == 'vectorview':
-        vectorview_file = sss_dir / 'sss_cal_vectorview.dat'
+        vectorview_file = sss_dir / 'sss_cal_erasme_enm.dat'
         if vectorview_file.exists():
             logger.info(f"  ✓ Fine-calibration: {vectorview_file.name} (VectorView)")
             return vectorview_file
@@ -585,7 +1242,7 @@ def find_fine_calibration_file(
             selected_file = f
             selected_date = cal_date
     
-    if selected_file:
+    if selected_file and selected_date:
         logger.info(f"  ✓ Fine-calibration: {selected_file.name} (cal date: {selected_date.strftime('%Y-%m-%d')}, session: {session_dt.strftime('%Y-%m-%d')})")
         return selected_file
     else:
@@ -593,11 +1250,48 @@ def find_fine_calibration_file(
         return None
 
 
+def extract_measurement_date_from_fif(fif_file: Path) -> Optional[str]:
+    """Extract measurement date from a FIF file and convert to YYMMDD format.
+    
+    Used as fallback for calibration file matching when session folder
+    doesn't contain a date (e.g., legacy format without session subdirectories).
+    
+    Parameters
+    ----------
+    fif_file : Path
+        Path to raw FIF file
+    
+    Returns
+    -------
+    Optional[str]
+        Date string in YYMMDD format, or None if extraction failed
+    """
+    if not MNE_AVAILABLE or not fif_file.exists():
+        return None
+    
+    try:
+        raw = mne.io.read_raw_fif(fif_file, preload=False, allow_maxshield=True, verbose=False)
+        meas_date = raw.info.get('meas_date')
+        
+        if isinstance(meas_date, datetime):
+            # Convert to YYMMDD format
+            return meas_date.strftime('%y%m%d')
+        elif isinstance(meas_date, date):
+            # Convert to YYMMDD format
+            return meas_date.strftime('%y%m%d')
+        
+        return None
+    except Exception as e:
+        logger.debug(f"Could not extract measurement date from {fif_file.name}: {e}")
+        return None
+
+
 def detect_calibration_files(
     source_dir: Path,
     session_folder: Optional[str],
     meg_maxfilter_root: Optional[Path],
-    calibration_system: str = 'triux'
+    calibration_system: str = 'triux',
+    raw_fif_files: Optional[List[Path]] = None
 ) -> Dict[str, Optional[Path]]:
     """Auto-detect Neuromag/Elekta/MEGIN calibration files.
     
@@ -611,19 +1305,21 @@ def detect_calibration_files(
         Path to MEG/maxfilter directory
     calibration_system : str
         'triux' or 'vectorview'
+    raw_fif_files : Optional[List[Path]]
+        List of raw FIF files, used to extract measurement date as fallback
     
     Returns
     -------
     Dict[str, Optional[Path]]
         Dictionary with 'crosstalk' and 'calibration' file paths
     """
-    calibration_files = {'crosstalk': None, 'calibration': None}
+    calibration_files: Dict[str, Optional[Path]] = {'crosstalk': None, 'calibration': None}
     
     if meg_maxfilter_root and meg_maxfilter_root.exists():
         ctc_dir = meg_maxfilter_root / 'ctc'
         
         if calibration_system == 'vectorview':
-            crosstalk_file = ctc_dir / 'ct_sparse_vectorview.fif'
+            crosstalk_file = ctc_dir / 'ct_sparse_erasme_enm.fif'
             if crosstalk_file.exists():
                 calibration_files['crosstalk'] = crosstalk_file
                 logger.debug(f"  Found cross-talk file (VectorView): {crosstalk_file.name}")
@@ -639,6 +1335,10 @@ def detect_calibration_files(
             match = re.search(r'(\d{6})', session_folder)
             if match:
                 session_date = match.group(1)
+        
+        # Fallback: extract measurement date from FIF file if folder name has no date
+        if not session_date and raw_fif_files and len(raw_fif_files) > 0:
+            session_date = extract_measurement_date_from_fif(raw_fif_files[0])
         
         calibration_files['calibration'] = find_fine_calibration_file(
             meg_maxfilter_root, session_date, calibration_system
@@ -1038,13 +1738,34 @@ def convert_raw_file(
     allow_maxshield = config.get('options', {}).get('allow_maxshield', True)
     overwrite = config.get('options', {}).get('overwrite', True)
     
-    run_str = f" (run {run})" if run is not None else ""
-    split_str = f" ({len(split_parts)} parts)" if split_parts and len(split_parts) > 1 else ""
-    logger.info(f"  ✓ Converting: {fif_path.name}{run_str}{split_str} -> task={task}")
+    # Build info string with run and parts count (in separate parens before arrow)
+    info_parts = []
+    if run is not None:
+        info_parts.append(f"run {run}")
+    
+    info_str = f" ({', '.join(info_parts)})" if info_parts else ""
+    
+    # Check if file is part of a split group based on first_samps
+    try:
+        raw_temp = mne.io.read_raw_fif(fif_path, preload=False, allow_maxshield=allow_maxshield, verbose=False)
+        first_samps = getattr(raw_temp, '_first_samps', None)
+        if first_samps is not None and len(first_samps) > 1:
+            info_str += f" ({len(first_samps)} parts)"
+    except:
+        pass
+    
+    # Build suffix string with task and acq (after arrow)
+    suffix_parts = [f"task={task}"]
+    if task_entities and task_entities.get('acq'):
+        suffix_parts.append(f"acq={task_entities['acq']}")
+    suffix_str = ", ".join(suffix_parts)
+    
+    logger.info(f"  ✓ Converting: {fif_path.name}{info_str} -> {suffix_str}")
     
     try:
         # MNE automatically handles split files
         raw = mne.io.read_raw_fif(fif_path, preload=False, allow_maxshield=allow_maxshield, verbose=False)
+        
         normalize_raw_info(raw)
 
         if task_entities is None:
@@ -1067,7 +1788,12 @@ def convert_raw_file(
         mne_bids.write._FIFF_SPLIT_SIZE = "1900MB"
         
         write_raw_bids(raw, bids_path, overwrite=overwrite, verbose=False)
-        logger.debug(f"    -> Saved BIDS file: {bids_path.basename}")
+        
+        # Clean up temporary FIF read if it was created
+        try:
+            raw_temp.close()
+        except:
+            pass
         
         # Extract headshape file (no-op if already created)
         extract_and_write_headshape(raw, subject, session, bids_root, datatype)
@@ -1089,7 +1815,8 @@ def copy_derivative_file(
     derivatives_root: Path,
     pipeline_name: str,
     pipeline_version: Optional[str] = None,
-    split_parts: Optional[List[Path]] = None
+    split_parts: Optional[List[Path]] = None,
+    acq: Optional[str] = None
 ) -> bool:
     """Copy a derivative FIF file to BIDS derivatives folder.
     
@@ -1115,6 +1842,8 @@ def copy_derivative_file(
         Pipeline version string
     split_parts : Optional[List[Path]]
         List of all split file parts (including primary)
+    acq : Optional[str]
+        Acquisition label (optional)
     
     Returns
     -------
@@ -1143,15 +1872,40 @@ def copy_derivative_file(
     # If there are split parts, copy each with split entity
     if split_parts and len(split_parts) > 1:
         all_success = True
-        for idx, split_file in enumerate(split_parts, start=1):
-            # Target filename: sub-<label>[_ses-<label>]_task-<label>[_run-<index>]_split-<index>_proc-<label>_meg.fif
+        for split_file in split_parts:
+            # Determine split index from source filename suffix
+            # Examples:
+            # - MEG_3818_RestEyesClosed_sss.fif (no suffix) -> split-01
+            # - MEG_3818_RestEyesClosed-1_sss.fif (suffix -1) -> split-02
+            # - MEG_3818_RestEyesClosed_sss-1.fif (suffix -1 after proc) -> split-02
+            # Extract split suffix from source filename
+            stem = split_file.stem
+            
+            # First check for split before proc pattern: base-N_proc.fif
+            split_before_match = re.search(r'^(.+)-(\d+)_[a-z]', stem)
+            if split_before_match:
+                split_num = int(split_before_match.group(2))
+                split_idx = split_num + 1  # -1 becomes split-02, -2 becomes split-03
+            else:
+                # Check for split after proc pattern: base_proc-N.fif
+                split_after_match = re.search(r'_[a-z]+(?:_[a-z]+)*-(\d+)$', stem)
+                if split_after_match:
+                    split_num = int(split_after_match.group(1))
+                    split_idx = split_num + 1  # -1 becomes split-02, -2 becomes split-03
+                else:
+                    # No split suffix - use position in parts list
+                    split_idx = split_parts.index(split_file) + 1
+            
+            # Target filename: sub-<label>[_ses-<label>]_task-<label>[_acq-<label>][_run-<index>]_split-<index>_proc-<label>_meg.fif
             fname_parts = [f"sub-{subject}"]
             if session:
                 fname_parts.append(f"ses-{session}")
             fname_parts.append(f"task-{task}")
+            if acq is not None:
+                fname_parts.append(f"acq-{acq}")
             if run is not None:
                 fname_parts.append(f"run-{run:02d}")
-            fname_parts.append(f"split-{idx:02d}")
+            fname_parts.append(f"split-{split_idx:02d}")
             fname_parts.append(f"proc-{proc_label}")
             fname_parts.append("meg.fif")
             
@@ -1160,7 +1914,7 @@ def copy_derivative_file(
             
             try:
                 shutil.copy2(split_file, target_path)
-                logger.debug(f"    -> Saved split {idx}/{len(split_parts)}: {target_name}")
+                logger.debug(f"    -> Saved split {split_idx}/{len(split_parts)}: {target_name}")
             except Exception as err:
                 logger.error(f"  ✗ Failed to copy derivative split {split_file.name}: {err}")
                 all_success = False
@@ -1169,11 +1923,13 @@ def copy_derivative_file(
     
     else:
         # Single file (no splits)
-        # Target filename: sub-<label>[_ses-<label>]_task-<label>[_run-<index>]_proc-<label>_meg.fif
+        # Target filename: sub-<label>[_ses-<label>]_task-<label>[_acq-<label>][_run-<index>]_proc-<label>_meg.fif
         fname_parts = [f"sub-{subject}"]
         if session:
             fname_parts.append(f"ses-{session}")
         fname_parts.append(f"task-{task}")
+        if acq is not None:
+            fname_parts.append(f"acq-{acq}")
         if run is not None:
             fname_parts.append(f"run-{run:02d}")
         fname_parts.append(f"proc-{proc_label}")
@@ -1192,9 +1948,10 @@ def copy_derivative_file(
 
 
 def extract_bids_entities(filename: str) -> Dict[str, Optional[str]]:
-    """Extract BIDS entities from a filename.
+    """Extract all BIDS entities from a filename.
     
-    Parses BIDS entities like sub, ses, task, run, etc.
+    Parses BIDS entities including sub, ses, task, run, acq, rec, split, proc, dir, ce
+    and other standard entities. Handles both standard and extended entities.
     
     Parameters
     ----------
@@ -1204,30 +1961,47 @@ def extract_bids_entities(filename: str) -> Dict[str, Optional[str]]:
     Returns
     -------
     Dict[str, Optional[str]]
-        Dictionary with extracted entities
+        Dictionary with extracted entities (all values default to None)
     """
-    entities = {
+    entities: Dict[str, Optional[str]] = {
         'sub': None,
         'ses': None,
         'task': None,
+        'acq': None,
+        'ce': None,
+        'rec': None,
+        'dir': None,
         'run': None,
+        'mod': None,
+        'echo': None,
+        'flip': None,
+        'inv': None,
+        'mt': None,
+        'part': None,
+        'proc': None,
+        'hemi': None,
+        'space': None,
+        'split': None,
+        'desc': None,
     }
     
-    # Remove extension
-    name_without_ext = filename.rsplit('.', 1)[0]
+    # Remove extension(s) - handle cases like .fif, .json, .nii.gz
+    name = filename
+    for ext in ['.nii.gz', '.tsv.gz', '.json', '.nii', '.tsv', '.fif', '.pos', '.dat']:
+        if name.lower().endswith(ext):
+            name = name[:-len(ext)]
+            break
     
     # Split by underscore
-    parts = name_without_ext.split('_')
+    parts = name.split('_')
     
     for part in parts:
-        if part.startswith('sub-'):
-            entities['sub'] = part[4:]
-        elif part.startswith('ses-'):
-            entities['ses'] = part[4:]
-        elif part.startswith('task-'):
-            entities['task'] = part[5:]
-        elif part.startswith('run-'):
-            entities['run'] = part[4:]
+        if '-' not in part:
+            continue
+        
+        entity_name, entity_value = part.split('-', 1)
+        if entity_name in entities and entity_value:
+            entities[entity_name] = entity_value
     
     return entities
 
@@ -1477,7 +2251,8 @@ def import_meg(
     derivatives_dir: Optional[Path] = None,
     ds_initials: Optional[str] = None,
     session: Optional[str] = None,
-    overwrite: bool = False
+    overwrite: bool = False,
+    interactive_deduplication: bool = True
 ) -> bool:
     """Import MEG data to BIDS format.
     
@@ -1499,6 +2274,9 @@ def import_meg(
         Session label (without 'ses-' prefix) - if None, auto-detects sessions
     overwrite : bool
         If True, overwrite existing participant data. If False, skip existing participants.
+    interactive_deduplication : bool
+        If True and in interactive environment, prompt user when duplicate files 
+        have same preference level. Default: True (interactive mode enabled)
     
     Returns
     -------
@@ -1605,8 +2383,14 @@ def import_meg(
         sessions = auto_detect_sessions(meg_folder)
         if not sessions:
             logger.warning(f"  ⚠ No session directories found in {meg_folder}")
-            failed_participants.append(participant_id)
-            continue
+            # Check for legacy data: FIF files directly in meg_XXXX/ folder
+            if has_fif_files_in_folder(meg_folder):
+                logger.info(f"  ℹ Found FIF files directly in folder (legacy format without sessions)")
+                sessions = [(meg_folder.name, None)]
+            else:
+                logger.error(f"  ✗ No session directories or FIF files found in {meg_folder}")
+                failed_participants.append(participant_id)
+                continue
         
         participant_success = False
         stats = ConversionStats()
@@ -1620,7 +2404,12 @@ def import_meg(
                 # Single session case - process it
                 pass
             
-            sess_dir = meg_folder / folder_name
+            # Handle legacy format: when folder_name == meg_folder.name,
+            # it's a synthetic session with FIF files directly in meg_folder
+            if folder_name == meg_folder.name and session_id is None:
+                sess_dir = meg_folder
+            else:
+                sess_dir = meg_folder / folder_name
             
             logger.info(f"{'-'*60}")
             if session_id:
@@ -1646,11 +2435,53 @@ def import_meg(
             
             logger.info(f"Found {len(all_fif_files)} FIF file(s) ({len(raw_files)} raw, {len(derivative_files)} derivatives)")
             
+            # Log derivative files found for debugging
+            if derivative_files:
+                logger.debug(f"  Derivative files detected:")
+                for df in derivative_files:
+                    deriv_info = extract_derivative_info(df.name)
+                    if deriv_info:
+                        base, proc = deriv_info
+                        logger.debug(f"    • {df.name} -> base={base}, proc={proc}")
+            
+            # Apply file exclusion patterns if configured
+            exclude_patterns = config.get('exclude_patterns', [])
+            if exclude_patterns:
+                logger.info(f"Applying {len(exclude_patterns)} exclusion pattern(s)...")
+                excluded_raw = []
+                excluded_deriv = []
+                
+                # Check raw files
+                for fif_file in raw_files:
+                    matched_pattern = should_exclude_file(fif_file.name, exclude_patterns)
+                    if matched_pattern:
+                        logger.info(f"  ⊗ Excluded (pattern: {matched_pattern}): {fif_file.name}")
+                        excluded_raw.append(fif_file)
+                        stats.add_file('excluded', 'excluded', fif_file.name)
+                
+                # Check derivative files
+                for fif_file in derivative_files:
+                    matched_pattern = should_exclude_file(fif_file.name, exclude_patterns)
+                    if matched_pattern:
+                        logger.info(f"  ⊗ Excluded (pattern: {matched_pattern}): {fif_file.name}")
+                        excluded_deriv.append(fif_file)
+                        stats.add_file('excluded', 'excluded', fif_file.name)
+                
+                # Remove excluded files from processing lists
+                raw_files = [f for f in raw_files if f not in excluded_raw]
+                derivative_files = [f for f in derivative_files if f not in excluded_deriv]
+                
+                if excluded_raw or excluded_deriv:
+                    total_excluded = len(excluded_raw) + len(excluded_deriv)
+                    logger.info(f"  Excluded {total_excluded} file(s)")
+            
+            logger.info(f"Processing {len(raw_files)} raw file(s), {len(derivative_files)} derivative file(s)")
+            
             # Detect calibration files
             if calibration_auto_detect:
                 logger.info("Detecting calibration files...")
                 calib_files = detect_calibration_files(
-                    meg_folder, folder_name, meg_maxfilter_root, calibration_system
+                    meg_folder, folder_name, meg_maxfilter_root, calibration_system, raw_files
                 )
                 
                 if calib_files['crosstalk'] or calib_files['calibration']:
@@ -1660,10 +2491,17 @@ def import_meg(
                 else:
                     logger.info("  ℹ No calibration files found")
             
+            # Identify primary files (remove duplicates) - returns (files, split_group_count)
+            raw_files, split_group_count = identify_primary_files(raw_files, interactive=interactive_deduplication)
+            
             # Detect split files
             split_file_groups = detect_split_files(raw_files)
-            if split_file_groups:
-                logger.info(f"Detected {len(split_file_groups)} split file group(s)")
+            
+            # Log processing summary with split group info (counted from first_samps metadata)
+            split_info = ""
+            if split_group_count > 0:
+                split_info = f" (+ {split_group_count} split group{'s' if split_group_count != 1 else ''})"
+            logger.info(f"Processing {len(raw_files)} raw file(s){split_info}, {len(derivative_files)} derivative file(s)")
             
             # Get primary files only (exclude split parts)
             # Get primary files only (exclude split parts)
@@ -1681,7 +2519,7 @@ def import_meg(
                     task = pattern_rule.get('task', 'unknown')
                     task_entities = parse_task_spec(task)
                     run_extraction = pattern_rule.get('run_extraction', 'last_digits')
-                    run = extract_run_from_filename(fif_file.name, run_extraction)
+                    run = extract_run_from_filename(fif_file.name, run_extraction, meg_id)
                     
                     # Extract acquisition label if configured
                     acq = None
@@ -1690,7 +2528,7 @@ def import_meg(
                         # Check if acq_config is an extraction method (last_digits, first_digits) or static text
                         if acq_config in ('last_digits', 'first_digits'):
                             # Extract number from filename
-                            acq = extract_run_from_filename(fif_file.name, acq_config)
+                            acq = extract_run_from_filename(fif_file.name, acq_config, meg_id)
                             # Convert to string for BIDS
                             if acq is not None:
                                 acq = str(acq)
@@ -1699,7 +2537,8 @@ def import_meg(
                             acq = str(acq_config)
                     
                     file_mapping[fif_file] = (task, task_entities, run, acq, pattern_rule)
-                    logger.debug(f"  {fif_file.name} -> task={task}, run={run}, acq={acq}")
+                    acq_str = f", acq={acq}" if acq is not None else ""
+                    logger.debug(f"  {fif_file.name} -> task={task}, run={run}{acq_str}")
                 else:
                     logger.warning(f"  ⊘ No matching pattern for: {fif_file.name}")
             
@@ -1772,18 +2611,15 @@ def import_meg(
                     logger.info(f"Converting {len(derivative_files)} derivative file(s)...")
                     
                     # Detect split files in derivatives (special handling for proc suffixes)
-                    deriv_split_groups = detect_derivative_split_files(derivative_files)
-                    if deriv_split_groups:
-                        logger.info(f"Detected {len(deriv_split_groups)} derivative split file group(s)")
+                    deriv_split_groups, deriv_split_parts = detect_derivative_split_files(derivative_files)
                     
-                    deriv_split_parts = set()
-                    for primary_file, parts in deriv_split_groups.items():
-                        deriv_split_parts.update(parts[1:])
+                    # deriv_split_parts contains ALL files that are part of split groups
+                    # Primary deriv files are ONLY those NOT in any split group
                     primary_deriv_files = [f for f in derivative_files if f not in deriv_split_parts]
                     
                     # Build mapping of task -> raw file organization (splits or runs)
                     task_organization = {}  # task -> {'type': 'splits'/'runs', 'base_names': set()}
-                    for raw_path, (task, task_entities, run) in final_mapping.items():
+                    for raw_path, (task, task_entities, run, _) in final_mapping.items():
                         if task not in task_organization:
                             task_organization[task] = {'base_names': set(), 'has_splits': False, 'has_runs': False}
                         
@@ -1796,7 +2632,7 @@ def import_meg(
                         elif run is not None:
                             task_organization[task]['has_runs'] = True
                     
-                    # Process each primary derivative file
+                    # Process each primary and split derivative file
                     for deriv_file in primary_deriv_files:
                         deriv_info = extract_derivative_info(deriv_file.name)
                         if deriv_info is None:
@@ -1804,11 +2640,27 @@ def import_meg(
                         
                         base_filename, proc_label = deriv_info
                         
-                        # Try to match derivative to a raw file task/run
-                        pattern_rule = match_file_pattern(deriv_file.name, file_patterns)
+                        # Try to match derivative to a raw file task/run using the BASE filename
+                        # (not the derivative filename with processor suffix)
+                        pattern_rule = match_file_pattern(base_filename, file_patterns)
                         if pattern_rule:
                             task = pattern_rule.get('task', 'unknown')
                             run_extraction = pattern_rule.get('run_extraction', 'last_digits')
+                            
+                            # Extract acquisition label if configured
+                            acq = None
+                            acq_config = pattern_rule.get('acq')
+                            if acq_config:
+                                # Check if acq_config is an extraction method (last_digits, first_digits) or static text
+                                if acq_config in ('last_digits', 'first_digits'):
+                                    # Extract number from filename
+                                    acq = extract_run_from_filename(deriv_file.name, acq_config, meg_id)
+                                    # Convert to string for BIDS
+                                    if acq is not None:
+                                        acq = str(acq)
+                                else:
+                                    # Static text value
+                                    acq = acq_config
                             
                             # Determine if this derivative is a split or a run based on raw file organization
                             run = None
@@ -1824,37 +2676,103 @@ def import_meg(
                                 # Check if corresponding raw file was a split
                                 if (task_organization[task]['has_splits'] and 
                                     deriv_base in task_organization[task]['base_names']):
-                                    # This is a split file group, not different runs
+                                    # This is a split file group
                                     is_split = True
-                                    run = None
+                                    # Even for splits, extract run number from derivative base name
+                                    # Example: RS_1_sss.fif and RS_1-1_sss.fif -> both have run=1
+                                    run = extract_run_from_filename(deriv_file.name, run_extraction, meg_id)
                                 else:
                                     # This is a run-based organization
-                                    run = extract_run_from_filename(deriv_file.name, run_extraction)
+                                    run = extract_run_from_filename(deriv_file.name, run_extraction, meg_id)
                             else:
                                 # No corresponding raw file info, use default extraction
-                                run = extract_run_from_filename(deriv_file.name, run_extraction)
+                                run = extract_run_from_filename(deriv_file.name, run_extraction, meg_id)
                             
                             # Format log message
                             if is_split and split_parts_for_deriv:
                                 num_parts = len(split_parts_for_deriv)
-                                run_str = f" ({num_parts} parts)"
+                                if run is not None:
+                                    run_str = f" ({num_parts} parts, run {run})"
+                                else:
+                                    run_str = f" ({num_parts} parts)"
                             elif run is not None:
                                 run_str = f" (run {run})"
                             else:
                                 run_str = ""
                             
-                            logger.info(f"  ✓ Converting: {deriv_file.name}{run_str} -> task={task} (proc-{proc_label})")
+                            acq_str = f", acq={acq}" if acq is not None else ""
+                            logger.info(f"  ✓ Converting: {deriv_file.name}{run_str} -> task={task}{acq_str} (proc-{proc_label})")
                             
                             success = copy_derivative_file(
                                 deriv_file, participant_id, session_id, task, run,
                                 deriv_info, derivatives_dir, pipeline_name, pipeline_version,
-                                split_parts=split_parts_for_deriv
+                                split_parts=split_parts_for_deriv, acq=acq
                             )
                             
                             if not success:
                                 logger.warning(f"    ✗ Copy failed for {deriv_file.name}")
                         else:
                             logger.warning(f"  ⊘ No pattern match for derivative: {deriv_file.name}")
+                    
+                    # Process split file groups
+                    for primary_file, split_parts in deriv_split_groups.items():
+                        deriv_info = extract_derivative_info(primary_file.name)
+                        if deriv_info is None:
+                            continue
+                        
+                        base_filename, proc_label = deriv_info
+                        
+                        # Try to match derivative to a raw file task/run using the BASE filename
+                        pattern_rule = match_file_pattern(base_filename, file_patterns)
+                        if pattern_rule:
+                            task = pattern_rule.get('task', 'unknown')
+                            run_extraction = pattern_rule.get('run_extraction', 'last_digits')
+                            
+                            # Extract acquisition label if configured
+                            acq = None
+                            acq_config = pattern_rule.get('acq')
+                            if acq_config:
+                                # Check if acq_config is an extraction method (last_digits, first_digits) or static text
+                                if acq_config in ('last_digits', 'first_digits'):
+                                    # Extract number from filename
+                                    acq = extract_run_from_filename(primary_file.name, acq_config, meg_id)
+                                    # Convert to string for BIDS
+                                    if acq is not None:
+                                        acq = str(acq)
+                                else:
+                                    # Static text value
+                                    acq = acq_config
+                            
+                            # Determine run for this split group
+                            run = None
+                            if task in task_organization:
+                                deriv_base = base_filename.split('-')[0]
+                                # For split groups, always extract run number from the base filename
+                                # Example: RS_1_sss.fif (split primary) has run=1 embedded
+                                run = extract_run_from_filename(primary_file.name, run_extraction, meg_id)
+                            else:
+                                # No corresponding raw file info, use default extraction
+                                run = extract_run_from_filename(primary_file.name, run_extraction, meg_id)
+                            
+                            # Log split file group processing
+                            num_parts = len(split_parts)
+                            if run is not None:
+                                run_str = f" ({num_parts} parts, run {run})"
+                            else:
+                                run_str = f" ({num_parts} parts)"
+                            acq_str = f", acq={acq}" if acq is not None else ""
+                            logger.info(f"  ✓ Converting: {primary_file.name}{run_str} -> task={task}{acq_str} (proc-{proc_label})")
+                            
+                            success = copy_derivative_file(
+                                primary_file, participant_id, session_id, task, run,
+                                deriv_info, derivatives_dir, pipeline_name, pipeline_version,
+                                split_parts=split_parts, acq=acq
+                            )
+                            
+                            if not success:
+                                logger.warning(f"    ✗ Copy failed for split group: {primary_file.name}")
+                        else:
+                            logger.warning(f"  ⊘ No pattern match for split derivative: {primary_file.name}")
             
             # Add AssociatedEmptyRoom to all MEG JSON files
             logger.info("Processing AssociatedEmptyRoom metadata...")
@@ -1870,8 +2788,10 @@ def import_meg(
         # Summary for this participant
         logger.info(f"{'-'*60}")
         logger.info(f"Summary for {bids_subject}:")
-        logger.info(f"  Total files: {stats.total_files}")
+        logger.info(f"  Total files found: {stats.total_files}")
         logger.info(f"  ✓ Converted: {stats.converted}")
+        if stats.excluded > 0:
+            logger.info(f"  ⊗ Excluded:  {stats.excluded}")
         logger.info(f"  ⊘ Skipped:   {stats.skipped}")
         logger.info(f"  ✗ Failed:    {stats.failed}")
         if stats.task_counts:
