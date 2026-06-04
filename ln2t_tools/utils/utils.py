@@ -246,6 +246,8 @@ def ensure_image_exists(
         tool_owner = "ln2t"
     elif tool == "bids_validator":
         tool_owner = "bids"
+    elif tool == "mriqc":
+        tool_owner = "nipreps"
     else:
         raise ValueError(f"Unsupported tool: {tool}")
     
@@ -572,7 +574,9 @@ def build_apptainer_cmd(tool: str, **options) -> str:
         # Add FreeSurfer subjects directory binding if available
         fs_args = ""
         if fs_subjects_dir:
-            bindings.append(f"-B {fs_subjects_dir}:/fsdir:ro")
+            # Keep /fsdir writable: fMRIPrep may copy fsaverage into SUBJECTS_DIR
+            # when it is missing, which fails on read-only mounts.
+            bindings.append(f"-B {fs_subjects_dir}:/fsdir")
             env_flags += " --env SUBJECTS_DIR=/fsdir"
             fs_args = " --fs-subjects-dir /fsdir"
         
@@ -790,6 +794,52 @@ def build_apptainer_cmd(tool: str, **options) -> str:
             f"{options['apptainer_img']} "
             f"/data"
         )
+        if tool_args:
+            cmd += f" {tool_args}"
+        return cmd
+
+    elif tool == "mriqc":
+        # MRIQC for participant- and group-level quality analysis.
+        analysis_level = options.get('analysis_level', 'participant')
+        if analysis_level not in ['participant', 'group']:
+            raise ValueError("MRIQC analysis_level must be 'participant' or 'group'")
+
+        # Mount FreeSurfer license in standard location for SynthStrip compatibility.
+        cmd = (
+            f"apptainer run --cleanenv --containall --writable-tmpfs "
+            f"-B {options['rawdata']}:/data:ro "
+            f"-B {options['derivatives']}:/out "
+            f"-B {options['fs_license']}:/opt/freesurfer/license.txt:ro "
+            f"--env TMPDIR=/out/.tmp "
+            f"--env FS_LICENSE=/opt/freesurfer/license.txt "
+            f"--env PYTHONNOUSERSITE=1 "
+            f"--env PYTHONPATH= "
+            f"{options['apptainer_img']} "
+            f"/data /out {analysis_level}"
+        )
+
+        if analysis_level == 'participant':
+            participant_label = options.get('participant_label')
+            if not participant_label:
+                raise ValueError("participant_label is required for MRIQC participant-level runs")
+            cmd += f" --participant-label {participant_label}"
+
+        # Enforce privacy-preserving behavior by default.
+        if options.get('enforce_no_sub', False) and '--no-sub' not in tool_args:
+            tool_args = f"{tool_args} --no-sub".strip()
+
+        # Keep MRIQC intermediate files in writable bound storage by default.
+        if '--work-dir' not in tool_args and '-w ' not in tool_args:
+            tool_args = f"{tool_args} --work-dir /out/.mriqc_work".strip()
+
+        # Set conservative defaults to reduce OOM risk unless user overrides.
+        if '--nprocs' not in tool_args and '--n_procs' not in tool_args and '--n-cpus' not in tool_args:
+            tool_args = f"{tool_args} --nprocs 2".strip()
+        if '--omp-nthreads' not in tool_args and '--ants-nthreads' not in tool_args:
+            tool_args = f"{tool_args} --omp-nthreads 1".strip()
+        if '--mem ' not in tool_args and '--mem=' not in tool_args and '--mem_gb' not in tool_args and '--mem-gb' not in tool_args:
+            tool_args = f"{tool_args} --mem 8".strip()
+
         if tool_args:
             cmd += f" {tool_args}"
         return cmd
