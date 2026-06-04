@@ -34,6 +34,7 @@ from ln2t_tools.utils.demographics import (
 )
 from ln2t_tools.tools.cvrmap import CvrMapTool
 from ln2t_tools.tools.bids_validator import BidsValidatorTool
+from ln2t_tools.tools.mriqc import MriqcTool
 from ln2t_tools.utils.hpc import (
     submit_hpc_job,
     submit_multiple_jobs,
@@ -61,7 +62,8 @@ from ln2t_tools.utils.defaults import (
     DEFAULT_MELD_FS_VERSION,
     DEFAULT_CVRMAP_VERSION,
     DEFAULT_BIDS_VALIDATOR_VERSION,
-    DEFAULT_MRI2PRINT_VERSION
+    DEFAULT_MRI2PRINT_VERSION,
+    DEFAULT_MRIQC_VERSION
 )
 from ln2t_tools.import_data import import_dicom, import_mrs, pre_import_mrs, import_physio, pre_import_physio, import_meg
 from ln2t_tools.import_data.dicom import discover_participants_from_dicom_dir
@@ -772,6 +774,7 @@ def setup_directories(args) -> tuple[Path, Path, Path]:
               else DEFAULT_QSIRECON_VERSION if args.tool == 'qsirecon'
               else DEFAULT_MELDGRAPH_VERSION if args.tool == 'meld_graph'
               else DEFAULT_CVRMAP_VERSION if args.tool == 'cvrmap'
+              else DEFAULT_MRIQC_VERSION if args.tool == 'mriqc'
               else None)
     output_dir = dataset_derivatives / (args.output_label or 
                                       f"{args.tool}_{args.version or version}")
@@ -1133,7 +1136,10 @@ def process_fmriprep_subject(
     
     if fs_output_dir:
         logger.info(f"Using existing FreeSurfer output: {fs_output_dir}")
-        fs_subjects_dir = fs_output_dir
+        # fMRIPrep expects the FreeSurfer SUBJECTS_DIR root containing sub-<ID>.
+        # get_freesurfer_output_with_fallback returns the subject directory itself,
+        # so bind its parent (freesurfer_<version>) as --fs-subjects-dir.
+        fs_subjects_dir = fs_output_dir.parent
     elif allow_fs_reconall:
         logger.info("No existing FreeSurfer output found, but --fmriprep-reconall enabled, will allow fMRIPrep to run reconstruction")
         fs_subjects_dir = None
@@ -1882,7 +1888,8 @@ def main(args=None) -> None:
                             DEFAULT_MELDGRAPH_VERSION if args.tool == 'meld_graph' else \
                             DEFAULT_CVRMAP_VERSION if args.tool == 'cvrmap' else \
                             DEFAULT_BIDS_VALIDATOR_VERSION if args.tool == 'bids_validator' else \
-                            DEFAULT_MRI2PRINT_VERSION if args.tool == 'mri2print' else None
+                            DEFAULT_MRI2PRINT_VERSION if args.tool == 'mri2print' else \
+                            DEFAULT_MRIQC_VERSION if args.tool == 'mriqc' else None
             tools_to_run = {args.tool: getattr(args, 'version', None) or default_version}
             
             logger.info(f"Tools to run for {dataset}: {tools_to_run}")
@@ -2057,7 +2064,7 @@ def main(args=None) -> None:
 
                 # Process each tool for this dataset
                 for tool, version in tools_to_run.items():
-                    if tool not in ["freesurfer", "fastsurfer", "fmriprep", "qsiprep", "qsirecon", "meld_graph", "cvrmap", "bids_validator", "mri2print"]:
+                    if tool not in ["freesurfer", "fastsurfer", "fmriprep", "qsiprep", "qsirecon", "meld_graph", "cvrmap", "bids_validator", "mri2print", "mriqc"]:
                         logger.warning(f"Unsupported tool {tool} for dataset {dataset}, skipping")
                         continue
                     
@@ -2073,7 +2080,7 @@ def main(args=None) -> None:
                         
                         # Only check FreeSurfer license for tools that require it
                         # CVRmap does not use FreeSurfer
-                        tools_requiring_fs_license = ["freesurfer", "fastsurfer", "fmriprep", "qsiprep", "qsirecon", "meld_graph"]
+                        tools_requiring_fs_license = ["freesurfer", "fastsurfer", "fmriprep", "qsiprep", "qsirecon", "meld_graph", "mriqc"]
                         if tool in tools_requiring_fs_license:
                             check_file_exists(args.fs_license)
 
@@ -2290,12 +2297,34 @@ def main(args=None) -> None:
                                         dataset_derivatives=dataset_derivatives,
                                         apptainer_img=apptainer_img
                                     )
+                                elif tool == "mriqc":
+                                    if getattr(args, 'participant_level', False):
+                                        MriqcTool.process_subject(
+                                            layout=layout,
+                                            participant_label=participant_label,
+                                            args=args,
+                                            dataset_rawdata=dataset_rawdata,
+                                            dataset_derivatives=dataset_derivatives,
+                                            apptainer_img=apptainer_img
+                                        )
                                 log_minimal(logger, f"✓ Successfully processed participant {participant_label} with {tool}")
                             except Exception as e:
                                 logger.error(f"Error processing participant {participant_label} with {tool}: {str(e)}")
                                 dataset_success = False
                                 # Continue with next participant
                                 continue
+
+                        if tool == "mriqc" and getattr(args, 'group_level', False):
+                            log_minimal(logger, f"Running group-level analysis with {tool} for dataset {dataset}")
+                            MriqcTool.process_subject(
+                                layout=layout,
+                                participant_label=None,
+                                args=args,
+                                dataset_rawdata=dataset_rawdata,
+                                dataset_derivatives=dataset_derivatives,
+                                apptainer_img=apptainer_img
+                            )
+                            log_minimal(logger, f"✓ Successfully ran group-level analysis with {tool} for dataset {dataset}")
                                 
                     except Exception as e:
                         logger.error(f"Error setting up {tool} for dataset {dataset}: {str(e)}")
