@@ -213,7 +213,8 @@ def check_apptainer_is_installed(apptainer_path: str = "/usr/bin/apptainer") -> 
 def ensure_image_exists(
     apptainer_dir: Path,
     tool: str,
-    version: str
+    version: str,
+    apptainer_no_https: bool = False,
 ) -> Path:
     """Ensure Apptainer image exists and return its path.
     
@@ -221,6 +222,9 @@ def ensure_image_exists(
         apptainer_dir: Directory containing Apptainer images
         tool: Tool name ('freesurfer', 'fmriprep', or 'qsiprep')
         version: Tool version
+        apptainer_no_https: If True, pass --no-https to apptainer build when
+            pulling docker:// images. This is insecure and should only be used
+            in trusted network environments.
         
     Returns:
         Path to Apptainer image
@@ -277,14 +281,26 @@ def ensure_image_exists(
             f"Apptainer image not found: {image_path}\n"
             f"Attempting to build the {tool} image with Docker tag {docker_tag}..."
         )
-        build_cmd = f"apptainer build {image_path} docker://{docker_repo}:{docker_tag}"
+        build_cmd = ["apptainer", "build"]
+        if apptainer_no_https:
+            logger.warning(
+                "Using insecure Apptainer image pull (--no-https). "
+                "TLS verification is disabled for docker:// image retrieval."
+            )
+            build_cmd.append("--no-https")
+        build_cmd.extend([
+            str(image_path),
+            f"docker://{docker_repo}:{docker_tag}",
+        ])
         # Use subprocess so we get robust return codes and signals
         try:
-            completed = subprocess.run(build_cmd, shell=True)
+            completed = subprocess.run(build_cmd)
             if completed.returncode != 0 or not image_path.exists():
                 raise FileNotFoundError(
                     f"Failed to build Apptainer image: {image_path}\n"
-                    f"Please check Apptainer installation and Docker image availability."
+                    f"Please check Apptainer installation and Docker image availability.\n"
+                    "If your environment has TLS certificate issues, re-run with "
+                    "--apptainer-no-https."
                 )
         except KeyboardInterrupt:
             logger.error("Apptainer build interrupted by user (KeyboardInterrupt)")
