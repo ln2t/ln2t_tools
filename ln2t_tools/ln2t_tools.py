@@ -34,7 +34,13 @@ from ln2t_tools.utils.demographics import (
 )
 from ln2t_tools.tools.cvrmap import CvrMapTool
 from ln2t_tools.tools.bids_validator import BidsValidatorTool
-from ln2t_tools.tools.mriqc import MriqcTool
+try:
+    from ln2t_tools.tools.mriqc import MriqcTool
+    _MRIQC_IMPORT_ERROR = None
+except ModuleNotFoundError as exc:
+    # Keep startup resilient when an installed build is missing optional tool subpackages.
+    MriqcTool = None
+    _MRIQC_IMPORT_ERROR = exc
 from ln2t_tools.utils.hpc import (
     submit_hpc_job,
     submit_multiple_jobs,
@@ -75,6 +81,15 @@ handler = logging.StreamHandler()
 handler.setFormatter(ColoredLoggerFormatter())
 root_logger.addHandler(handler)
 logger = logging.getLogger(__name__)
+
+
+def _require_mriqc_tool_available():
+    """Raise a clear error if MRIQC was requested but the module is missing."""
+    if MriqcTool is None:
+        raise ModuleNotFoundError(
+            "MRIQC tool module is not available in this installation "
+            "(missing 'ln2t_tools.tools.mriqc'). Reinstall/upgrade ln2t_tools."
+        ) from _MRIQC_IMPORT_ERROR
 
 def get_available_datasets(rawdata_dir: str) -> List[str]:
     """Get list of available BIDS datasets in the rawdata directory."""
@@ -2299,6 +2314,7 @@ def main(args=None) -> None:
                                     )
                                 elif tool == "mriqc":
                                     if getattr(args, 'participant_level', False):
+                                        _require_mriqc_tool_available()
                                         MriqcTool.process_subject(
                                             layout=layout,
                                             participant_label=participant_label,
@@ -2316,6 +2332,7 @@ def main(args=None) -> None:
 
                         if tool == "mriqc" and getattr(args, 'group_level', False):
                             log_minimal(logger, f"Running group-level analysis with {tool} for dataset {dataset}")
+                            _require_mriqc_tool_available()
                             MriqcTool.process_subject(
                                 layout=layout,
                                 participant_label=None,
