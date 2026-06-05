@@ -18,6 +18,7 @@ from .base import BaseTool, ToolRegistry
 
 # Global tool registry instance
 registry = ToolRegistry()
+_discovery_errors = {}
 
 
 def discover_tools():
@@ -25,6 +26,8 @@ def discover_tools():
     import importlib
     import pkgutil
     from pathlib import Path
+
+    _discovery_errors.clear()
     
     tools_dir = Path(__file__).parent
     
@@ -37,6 +40,7 @@ def discover_tools():
                     tool_class = module.TOOL_CLASS
                     registry.register(tool_class)
             except Exception as e:
+                _discovery_errors[module_name] = f"{type(e).__name__}: {e}"
                 import logging
                 logging.getLogger(__name__).warning(f"Failed to load tool '{module_name}': {e}")
 
@@ -60,6 +64,15 @@ def get_all_tools():
         Dict[str, Type[BaseTool]]: Dictionary mapping tool names to tool classes
     """
     return registry.get_all()
+
+
+def get_tool_discovery_errors():
+    """Get tool import errors captured during auto-discovery.
+
+    Returns:
+        Dict[str, str]: Mapping of tool module name to import error details.
+    """
+    return dict(_discovery_errors)
 
 
 def get_tool(name: str):
@@ -97,6 +110,7 @@ __all__ = [
     'discover_tools',
     'auto_discover_tools',
     'get_all_tools',
+    'get_tool_discovery_errors',
     'get_tool',
     'register_tool'
 ]

@@ -230,24 +230,34 @@ def ensure_image_exists(
     """
     if tool == "freesurfer":
         tool_owner = "freesurfer"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "fastsurfer":
         tool_owner = "deepmi"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "fmriprep":
         tool_owner = "nipreps"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "qsiprep":
         tool_owner = "pennlinc"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "qsirecon":
         tool_owner = "pennlinc"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "meld_graph":
         tool_owner = "meldproject"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "cvrmap":
         tool_owner = "ln2t"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "mri2print":
         tool_owner = "ln2t"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "bids_validator":
         tool_owner = "bids"
+        docker_repo = "bids/validator"
     elif tool == "mriqc":
         tool_owner = "nipreps"
+        docker_repo = f"{tool_owner}/{tool}"
     else:
         raise ValueError(f"Unsupported tool: {tool}")
     
@@ -267,7 +277,7 @@ def ensure_image_exists(
             f"Apptainer image not found: {image_path}\n"
             f"Attempting to build the {tool} image with Docker tag {docker_tag}..."
         )
-        build_cmd = f"apptainer build {image_path} docker://{tool_owner}/{tool}:{docker_tag}"
+        build_cmd = f"apptainer build {image_path} docker://{docker_repo}:{docker_tag}"
         # Use subprocess so we get robust return codes and signals
         try:
             completed = subprocess.run(build_cmd, shell=True)
@@ -560,34 +570,80 @@ def build_apptainer_cmd(tool: str, **options) -> str:
             raise ValueError("FreeSurfer license file path is required")
         
         fs_subjects_dir = options.get('fs_subjects_dir')
+        participant_label = options.get('participant_label', 'unknown')
+
+        # Work dir and FreeSurfer staging MUST be on local (non-NFS) storage.
+        # NFS-backed bind mounts can become stale during a long fMRIPrep run,
+        # making /fsdir and /work inaccessible inside the container (ESTALE 116).
+        # Default to /tmp which is on the local disk; override with env vars.
+        #
+        # TemplateFlow cache is kept on the derivatives filesystem (NFS) because
+        # it is large (~GB) and should persist across runs to avoid re-downloads.
+        derivatives_root = Path(options['derivatives'])
+        work_root = Path(os.environ.get('LN2T_FMRIPREP_WORKDIR',
+                                        f"/tmp/ln2t_fmriprep_work"))
+        templateflow_root = Path(os.environ.get('LN2T_TEMPLATEFLOW_DIR',
+                                                 str(derivatives_root / '.templateflow')))
+
+        # Keep /work and /fsdir staging in sibling directories. This is critical
+        # because fMRIPrep's --clean-workdir removes contents of /work at startup;
+        # if /fsdir staging lives under /work, it can disappear mid-run.
+        subject_root = work_root / f"sub-{participant_label}"
+        work_dir_host = subject_root / "work"
+        fsdir_staging = subject_root / "fsdir_staging"
+        work_dir_host.mkdir(parents=True, exist_ok=True)
+        fsdir_staging.mkdir(parents=True, exist_ok=True)
+        templateflow_root.mkdir(parents=True, exist_ok=True)
         
         # Build bindings
         bindings = [
             f"-B {options['fs_license']}:/opt/freesurfer/license.txt:ro",
             f"-B {options['rawdata']}:/data:ro",
-            f"-B {options['derivatives']}:/out"
+            f"-B {options['derivatives']}:/out",
+            f"-B {work_dir_host}:/work",
+            f"-B {templateflow_root}:/templateflow"
         ]
         
         # Environment variables for FreeSurfer
-        env_flags = "--env FS_LICENSE=/opt/freesurfer/license.txt"
+        env_flags = (
+            "--env FS_LICENSE=/opt/freesurfer/license.txt "
+            "--env TEMPLATEFLOW_HOME=/templateflow "
+            "--env XDG_CACHE_HOME=/work/.cache"
+        )
         
-        # Add FreeSurfer subjects directory binding if available
+        # Add FreeSurfer subjects directory binding if available.
+        #
+        # fMRIPrep's fsdir_run_* node copies the container's fsaverage tree
+        # into SUBJECTS_DIR and also writes derived surfaces back into
+        # /fsdir/sub-<id>, so /fsdir must be fully writable and host-backed.
+        #
+        # Strategy: stage a writable copy of the subject tree inside the work
+        # area, then bind that staging dir as /fsdir. The host FreeSurfer
+        # derivatives remain immutable; fMRIPrep writes only to the staged copy.
+        # Staging also normalises session-labelled names (sub-<id>_ses-<session>)
+        # to the plain sub-<id> name fMRIPrep expects.
         fs_args = ""
-        if fs_subjects_dir:
-            # Keep /fsdir writable: fMRIPrep may copy fsaverage into SUBJECTS_DIR
-            # when it is missing, which fails on read-only mounts.
-            bindings.append(f"-B {fs_subjects_dir}:/fsdir")
+        fs_subject_dir = options.get('fs_subject_dir')  # raw subject dir from host
+        if fs_subject_dir:
+            staged_subject = fsdir_staging / f"sub-{participant_label}"
+            if fsdir_staging.exists():
+                shutil.rmtree(fsdir_staging)
+            fsdir_staging.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(fs_subject_dir, staged_subject)
+            logger.info(f"Staged writable FreeSurfer tree: {staged_subject}")
+            bindings.append(f"-B {fsdir_staging}:/fsdir")
             env_flags += " --env SUBJECTS_DIR=/fsdir"
             fs_args = " --fs-subjects-dir /fsdir"
         
         cmd = (
-            f"apptainer run "
+            f"apptainer run --cleanenv --containall --writable-tmpfs "
             f"{' '.join(bindings)} "
             f"{env_flags} "
-            f"--cleanenv "
             f"{options['apptainer_img']} "
             f"/data /out participant "
             f"--participant-label {options['participant_label']} "
+            f"--work-dir /work "
+            f"--clean-workdir "
             f"--skip-bids-validation{fs_args}"
         )
         if tool_args:
@@ -789,10 +845,11 @@ def build_apptainer_cmd(tool: str, **options) -> str:
     elif tool == "bids_validator":
         # BIDS Validator for dataset validation
         cmd = (
-            f"apptainer run "
+            f"apptainer exec "
             f"-B {options['rawdata']}:/data:ro "
+            f"--env DENO_DIR=/tmp/deno-dir "
             f"{options['apptainer_img']} "
-            f"/data"
+            f"deno -A /src/bids-validator.js /data"
         )
         if tool_args:
             cmd += f" {tool_args}"
