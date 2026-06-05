@@ -37,7 +37,7 @@ from ln2t_tools.tools.bids_validator import BidsValidatorTool
 try:
     from ln2t_tools.tools.mriqc import MriqcTool
     _MRIQC_IMPORT_ERROR = None
-except ModuleNotFoundError as exc:
+except (ModuleNotFoundError, ImportError) as exc:
     # Keep startup resilient when an installed build is missing optional tool subpackages.
     MriqcTool = None
     _MRIQC_IMPORT_ERROR = exc
@@ -68,9 +68,13 @@ from ln2t_tools.utils.defaults import (
     DEFAULT_MELD_FS_VERSION,
     DEFAULT_CVRMAP_VERSION,
     DEFAULT_BIDS_VALIDATOR_VERSION,
-    DEFAULT_MRI2PRINT_VERSION,
-    DEFAULT_MRIQC_VERSION
+    DEFAULT_MRI2PRINT_VERSION
 )
+try:
+    from ln2t_tools.utils.defaults import DEFAULT_MRIQC_VERSION
+except ImportError:
+    # Backward-compat fallback for mixed installs with older defaults.py.
+    DEFAULT_MRIQC_VERSION = "24.0.2"
 from ln2t_tools.import_data import import_dicom, import_mrs, pre_import_mrs, import_physio, pre_import_physio, import_meg
 from ln2t_tools.import_data.dicom import discover_participants_from_dicom_dir
 
