@@ -1,0 +1,13 @@
+Bootstrap: docker
+From: nipreps/mriqc:24.0.2
+
+%labels
+    Author LN2T
+    Version 24.0.2
+    Description MRIQC quality control pipeline recipe
+
+%post
+    echo "MRIQC recipe ready"
+
+%runscript
+    exec \"$@\"

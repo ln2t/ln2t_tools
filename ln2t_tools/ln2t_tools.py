@@ -814,6 +814,7 @@ def launch_and_check(apptainer_cmd: str, tool_name: str, participant_label: str)
         RuntimeError: If the command fails
     """
     exit_code = launch_apptainer(apptainer_cmd=apptainer_cmd)
+
     if exit_code != 0:
         error_msg = f"{tool_name} failed for participant {participant_label} with exit code {exit_code}"
         logger.error(error_msg)
@@ -1155,10 +1156,10 @@ def process_fmriprep_subject(
     
     if fs_output_dir:
         logger.info(f"Using existing FreeSurfer output: {fs_output_dir}")
-        # fMRIPrep expects the FreeSurfer SUBJECTS_DIR root containing sub-<ID>.
-        # get_freesurfer_output_with_fallback returns the subject directory itself,
-        # so bind its parent (freesurfer_<version>) as --fs-subjects-dir.
-        fs_subjects_dir = fs_output_dir.parent
+        # Pass the raw subject dir to build_apptainer_cmd; staging into a
+        # writable copy happens there where work_dir_host is already defined.
+        fs_subject_dir = fs_output_dir
+        fs_subjects_dir = None  # not used directly; staging dir computed in build_apptainer_cmd
     elif allow_fs_reconall:
         logger.info("No existing FreeSurfer output found, but --fmriprep-reconall enabled, will allow fMRIPrep to run reconstruction")
         fs_subjects_dir = None
@@ -1183,7 +1184,8 @@ def process_fmriprep_subject(
         derivatives=str(output_dir),
         participant_label=participant_label,
         apptainer_img=apptainer_img,
-        fs_subjects_dir=fs_subjects_dir,
+        fs_subjects_dir=str(fs_subjects_dir) if fs_subjects_dir else None,
+        fs_subject_dir=str(fs_subject_dir) if 'fs_subject_dir' in locals() else None,
         allow_fs_reconall=allow_fs_reconall,
         tool_args=getattr(args, 'tool_args', '')
     )
