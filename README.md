@@ -61,6 +61,22 @@ Then reload your shell:
 source ~/.bashrc
 ```
 
+### Multi-user Installation (All Workstation Users)
+
+If `ln2t_tools` is installed by an admin account but should autocomplete for all users,
+run installation with permissions that can write to system bash-completion directories:
+
+```bash
+sudo -H pip install -U .
+sudo -H python -m ln2t_tools.install.post_install
+```
+
+The installer will place completion in a system path (for example
+`/usr/share/bash-completion/completions/ln2t_tools` or `/etc/bash_completion.d/ln2t_tools`),
+which is loaded for every user shell.
+
+Each user should open a new login shell (or run `source /etc/bash.bashrc`) after installation.
+
 ### Apptainer Configuration
 
 `ln2t_tools` uses Apptainer to run pipelines in containers. Container images are stored in `/opt/apptainer` by default.

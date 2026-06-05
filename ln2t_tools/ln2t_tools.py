@@ -2334,9 +2334,16 @@ def main(args=None) -> None:
                                         apptainer_img=apptainer_img
                                     )
                                 elif tool == "mriqc":
-                                    if getattr(args, 'participant_level', False):
+                                    mriqc_participant_level = getattr(args, 'participant_level', False)
+                                    mriqc_group_level = getattr(args, 'group_level', False)
+                                    mriqc_ran_participant = False
+                                    if not mriqc_participant_level and not mriqc_group_level:
+                                        mriqc_participant_level = True
+                                        args.participant_level = True
+
+                                    if mriqc_participant_level:
                                         _require_mriqc_tool_available()
-                                        MriqcTool.process_subject(
+                                        processed = MriqcTool.process_subject(
                                             layout=layout,
                                             participant_label=participant_label,
                                             args=args,
@@ -2344,7 +2351,12 @@ def main(args=None) -> None:
                                             dataset_derivatives=dataset_derivatives,
                                             apptainer_img=apptainer_img
                                         )
-                                log_minimal(logger, f"✓ Successfully processed participant {participant_label} with {tool}")
+                                        if not processed:
+                                            dataset_success = False
+                                            continue
+                                        mriqc_ran_participant = True
+                                if tool != "mriqc" or mriqc_ran_participant:
+                                    log_minimal(logger, f"✓ Successfully processed participant {participant_label} with {tool}")
                             except Exception as e:
                                 logger.error(f"Error processing participant {participant_label} with {tool}: {str(e)}")
                                 dataset_success = False
@@ -2354,7 +2366,7 @@ def main(args=None) -> None:
                         if tool == "mriqc" and getattr(args, 'group_level', False):
                             log_minimal(logger, f"Running group-level analysis with {tool} for dataset {dataset}")
                             _require_mriqc_tool_available()
-                            MriqcTool.process_subject(
+                            processed = MriqcTool.process_subject(
                                 layout=layout,
                                 participant_label=None,
                                 args=args,
@@ -2362,6 +2374,9 @@ def main(args=None) -> None:
                                 dataset_derivatives=dataset_derivatives,
                                 apptainer_img=apptainer_img
                             )
+                            if not processed:
+                                dataset_success = False
+                                continue
                             log_minimal(logger, f"✓ Successfully ran group-level analysis with {tool} for dataset {dataset}")
                                 
                     except Exception as e:
