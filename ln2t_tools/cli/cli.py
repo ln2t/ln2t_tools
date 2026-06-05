@@ -368,6 +368,13 @@ def add_common_arguments(parser, exclude_participant_label=False):
         default=DEFAULT_APPTAINER_DIR,
         help="Path to Apptainer images directory"
     )
+
+    paths.add_argument(
+        "--apptainer-no-https",
+        action="store_true",
+        help="Use insecure HTTP for docker:// pulls during Apptainer image builds "
+             "(adds --no-https). Only use this as a workaround for certificate issues."
+    )
     
     paths.add_argument(
         "--fs-version",

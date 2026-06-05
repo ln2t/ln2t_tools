@@ -1938,7 +1938,12 @@ def main(args=None) -> None:
                         )
                         check_apptainer_is_installed()
                         apptainer_dir = Path(args.apptainer_dir)
-                        apptainer_img = ensure_image_exists(apptainer_dir, args.tool, meld_version)
+                        apptainer_img = ensure_image_exists(
+                            apptainer_dir,
+                            args.tool,
+                            meld_version,
+                            apptainer_no_https=getattr(args, 'apptainer_no_https', False),
+                        )
                         if download_meld_weights(
                             str(apptainer_img),
                             meld_data_dir,
@@ -1982,7 +1987,12 @@ def main(args=None) -> None:
                         
                         check_apptainer_is_installed()
                         apptainer_dir = Path(args.apptainer_dir)
-                        apptainer_img = ensure_image_exists(apptainer_dir, "meld_graph", args.version or DEFAULT_MELDGRAPH_VERSION)
+                        apptainer_img = ensure_image_exists(
+                            apptainer_dir,
+                            "meld_graph",
+                            args.version or DEFAULT_MELDGRAPH_VERSION,
+                            apptainer_no_https=getattr(args, 'apptainer_no_https', False),
+                        )
                         
                         # Prepare inputs: config, subjects list, demographics
                         meld_data_dir, meld_config_dir, meld_output_dir = setup_meld_data_structure(
@@ -2151,7 +2161,12 @@ def main(args=None) -> None:
                             apptainer_img = None
                         else:
                             # Local execution: ensure local Apptainer image exists (build if needed)
-                            apptainer_img = ensure_image_exists(args.apptainer_dir, tool, version)
+                            apptainer_img = ensure_image_exists(
+                                args.apptainer_dir,
+                                tool,
+                                version,
+                                apptainer_no_https=getattr(args, 'apptainer_no_https', False),
+                            )
 
                         # Check if HPC submission is requested
                         if getattr(args, 'hpc', False):
