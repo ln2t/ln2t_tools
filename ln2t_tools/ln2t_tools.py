@@ -513,7 +513,43 @@ def handle_import(args):
     
     # Determine which datatypes to import
     datatype_arg = getattr(args, 'datatype', 'all')
-    datatypes = [datatype_arg] if datatype_arg != 'all' else ['dicom', 'mrs', 'physio', 'meg']
+
+    # In default mode (datatype=all), gate optional datatypes by presence of
+    # required config files in sourcedata/configs.
+    config_dir = sourcedata_dir / "configs"
+    has_mrs_config = (config_dir / "spec2bids.json").exists()
+    has_physio_config = (config_dir / "physio.json").exists()
+    has_meg_config = (config_dir / "meg2bids.json").exists()
+
+    import_skip_reasons = {}
+
+    if datatype_arg == 'all':
+        datatypes = ['dicom']
+
+        if has_mrs_config:
+            datatypes.append('mrs')
+        else:
+            import_skip_reasons['mrs'] = "configs/spec2bids.json not found"
+
+        if has_physio_config:
+            datatypes.append('physio')
+        else:
+            import_skip_reasons['physio'] = "configs/physio.json not found"
+
+        if has_meg_config:
+            datatypes.append('meg')
+        else:
+            import_skip_reasons['meg'] = "configs/meg2bids.json not found"
+
+        logger.info("Default import mode (datatype=all): config-based datatype selection")
+        logger.info(f"  MRS enabled: {'yes' if has_mrs_config else 'no'}")
+        logger.info(f"  PHYSIO enabled: {'yes' if has_physio_config else 'no'}")
+        logger.info(f"  MEG enabled: {'yes' if has_meg_config else 'no'}")
+
+        if not has_physio_config:
+            logger.info("  Hint: expected physio config file is configs/physio.json")
+    else:
+        datatypes = [datatype_arg]
     
     import_success = {'dicom': False, 'mrs': False, 'physio': False, 'meg': False}
     
@@ -555,11 +591,6 @@ def handle_import(args):
             import_success['dicom'] = import_success_status
         
         elif datatype == 'mrs':
-            # Check if mrs or pfiles directory exists
-            if not (sourcedata_dir / "mrs").exists() and not (sourcedata_dir / "pfiles").exists():
-                logger.info(f"No mrs/pfiles directory found in {sourcedata_dir}, skipping")
-                continue
-            
             # Determine which participant list to use for this step
             # When --full and --only-uncompressed are used, use the fixed list from DICOM import
             # to ensure consistency across all steps
@@ -571,9 +602,40 @@ def handle_import(args):
                 else:
                     logger.info("No participants were successfully processed in DICOM import, skipping MRS")
                     continue
+
+            # In default mode, auto pre-import needs concrete participant labels.
+            # Prefer participants processed by DICOM import; otherwise discover from DICOM.
+            if datatype_arg == 'all' and not mrs_participant_labels:
+                if dicom_processed_participants is not None:
+                    mrs_participant_labels = dicom_processed_participants
+                    if mrs_participant_labels:
+                        logger.info(f"Using {len(mrs_participant_labels)} participants from DICOM import for MRS: {mrs_participant_labels}")
+                    else:
+                        logger.info("No participants were successfully processed in DICOM import, skipping MRS")
+                        import_skip_reasons['mrs'] = "no participants available after DICOM import"
+                        continue
+                else:
+                    dicom_dir = sourcedata_dir / "dicom"
+                    ds_initials = get_dataset_initials(dataset)
+                    if not dicom_dir.exists() or not ds_initials:
+                        logger.info("Cannot auto-discover participants for MRS pre-import (missing DICOM directory or dataset initials)")
+                        import_skip_reasons['mrs'] = "cannot auto-discover participants from DICOM"
+                        continue
+                    mrs_participant_labels = discover_participants_from_dicom_dir(
+                        dicom_dir,
+                        ds_initials,
+                        only_uncompressed=getattr(args, 'only_uncompressed', False)
+                    )
+                    if not mrs_participant_labels:
+                        logger.info("No participants discovered for MRS pre-import, skipping")
+                        import_skip_reasons['mrs'] = "no participants discovered from DICOM"
+                        continue
             
-            # If --full is enabled, run pre-import first
-            if getattr(args, 'full', False):
+            # In default mode (datatype=all), run MRS pre-import automatically when
+            # MRS is config-enabled. --full also runs this pre-import explicitly.
+            run_mrs_pre_import = getattr(args, 'full', False) or datatype_arg == 'all'
+
+            if run_mrs_pre_import:
                 logger.info(f"\n{'='*60}")
                 logger.info("MRS PRE-IMPORT: Gathering P-files from scanner backup")
                 logger.info(f"{'='*60}")
@@ -594,9 +656,16 @@ def handle_import(args):
                 
                 if not pre_import_success:
                     logger.error("✗ MRS pre-import failed, skipping MRS import")
+                    import_skip_reasons['mrs'] = "MRS pre-import failed"
                     continue
                 
                 logger.info("✓ MRS pre-import completed successfully")
+
+            # Check if mrs or pfiles directory exists
+            if not (sourcedata_dir / "mrs").exists() and not (sourcedata_dir / "pfiles").exists():
+                logger.info(f"No mrs/pfiles directory found in {sourcedata_dir}, skipping")
+                import_skip_reasons['mrs'] = "no mrs or pfiles directory found"
+                continue
             
             # Compress source by default, unless --skip-source-compression is set
             compress_source = not getattr(args, 'skip_source_compression', False)
@@ -616,11 +685,6 @@ def handle_import(args):
             import_success['mrs'] = import_success_status
         
         elif datatype == 'physio':
-            # Check if physio directory exists
-            if not (sourcedata_dir / "physio").exists():
-                logger.info(f"No physio directory found in {sourcedata_dir}, skipping")
-                continue
-            
             # Determine which participant list to use for this step
             # When --full and --only-uncompressed are used, use the fixed list from DICOM import
             # to ensure consistency across all steps
@@ -632,9 +696,40 @@ def handle_import(args):
                 else:
                     logger.info("No participants were successfully processed in DICOM import, skipping physio")
                     continue
+
+            # In default mode, auto pre-import needs concrete participant labels.
+            # Prefer participants processed by DICOM import; otherwise discover from DICOM.
+            if datatype_arg == 'all' and not physio_participant_labels:
+                if dicom_processed_participants is not None:
+                    physio_participant_labels = dicom_processed_participants
+                    if physio_participant_labels:
+                        logger.info(f"Using {len(physio_participant_labels)} participants from DICOM import for physio: {physio_participant_labels}")
+                    else:
+                        logger.info("No participants were successfully processed in DICOM import, skipping physio")
+                        import_skip_reasons['physio'] = "no participants available after DICOM import"
+                        continue
+                else:
+                    dicom_dir = sourcedata_dir / "dicom"
+                    ds_initials = get_dataset_initials(dataset)
+                    if not dicom_dir.exists() or not ds_initials:
+                        logger.info("Cannot auto-discover participants for physio pre-import (missing DICOM directory or dataset initials)")
+                        import_skip_reasons['physio'] = "cannot auto-discover participants from DICOM"
+                        continue
+                    physio_participant_labels = discover_participants_from_dicom_dir(
+                        dicom_dir,
+                        ds_initials,
+                        only_uncompressed=getattr(args, 'only_uncompressed', False)
+                    )
+                    if not physio_participant_labels:
+                        logger.info("No participants discovered for physio pre-import, skipping")
+                        import_skip_reasons['physio'] = "no participants discovered from DICOM"
+                        continue
             
-            # If --full is enabled, run pre-import first
-            if getattr(args, 'full', False):
+            # In default mode (datatype=all), run physio pre-import automatically when
+            # physio is config-enabled. --full also runs this pre-import explicitly.
+            run_physio_pre_import = getattr(args, 'full', False) or datatype_arg == 'all'
+
+            if run_physio_pre_import:
                 logger.info(f"\n{'='*60}")
                 logger.info("PHYSIO PRE-IMPORT: Gathering physio files from scanner backup")
                 logger.info(f"{'='*60}")
@@ -655,9 +750,16 @@ def handle_import(args):
                 
                 if not pre_import_success:
                     logger.error("✗ Physio pre-import failed, skipping physio import")
+                    import_skip_reasons['physio'] = "physio pre-import failed"
                     continue
                 
                 logger.info("✓ Physio pre-import completed successfully")
+
+            # Check if physio directory exists
+            if not (sourcedata_dir / "physio").exists():
+                logger.info(f"No physio directory found in {sourcedata_dir}, skipping")
+                import_skip_reasons['physio'] = "no physio directory found"
+                continue
             
             # Compress source by default, unless --skip-source-compression is set
             compress_source = not getattr(args, 'skip_source_compression', False)
@@ -683,6 +785,7 @@ def handle_import(args):
             # Check if meg directory exists
             if not (sourcedata_dir / "meg").exists():
                 logger.info(f"No meg directory found in {sourcedata_dir}, skipping")
+                import_skip_reasons['meg'] = "no meg directory found"
                 continue
             
             # Get derivatives directory
@@ -709,9 +812,15 @@ def handle_import(args):
     else:
         logger.info("Participants: auto-discovered")
     
-    for dtype, success in import_success.items():
-        if dtype in datatypes or datatype_arg == 'all':
-            status = "✓ SUCCESS" if success else "✗ FAILED/SKIPPED"
+    for dtype in ['dicom', 'mrs', 'physio', 'meg']:
+        should_report = dtype in datatypes or dtype in import_skip_reasons
+        if should_report:
+            if import_success[dtype]:
+                status = "✓ SUCCESS"
+            elif dtype in import_skip_reasons:
+                status = f"- SKIPPED ({import_skip_reasons[dtype]})"
+            else:
+                status = "✗ FAILED/SKIPPED"
             logger.info(f"  {dtype.upper()}: {status}")
     
     logger.info(f"{'='*60}\n")

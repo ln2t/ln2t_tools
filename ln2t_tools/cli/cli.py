@@ -712,7 +712,7 @@ def parse_args() -> argparse.Namespace:
         "--datatype",
         choices=["dicom", "physio", "mrs", "meg", "all"],
         default="all",
-        help="Type of source data to import (default: all)"
+        help="Type of source data to import (default: all). In default mode, MRS/PHYSIO/MEG are enabled only if sourcedata/configs/spec2bids.json, physio.json, and meg2bids.json are present."
     )
     parser_import.add_argument(
         "--session",
@@ -772,7 +772,8 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Run pre-import followed by import in sequence. For DICOM and MEG data, runs standard import. "
              "For MRS and PHYSIO data, runs pre-import first, then chains to standard import. "
-             "Participants are auto-discovered from DICOM or specified via --participant-label."
+             "Participants are auto-discovered from DICOM or specified via --participant-label. "
+             "In default datatype mode, MRS/PHYSIO pre-import is also run automatically when their config files exist."
     )
     parser_import.add_argument(
         "--mrraw-dir",
