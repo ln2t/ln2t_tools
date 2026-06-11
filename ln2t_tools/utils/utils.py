@@ -213,7 +213,8 @@ def check_apptainer_is_installed(apptainer_path: str = "/usr/bin/apptainer") -> 
 def ensure_image_exists(
     apptainer_dir: Path,
     tool: str,
-    version: str
+    version: str,
+    apptainer_no_https: bool = False,
 ) -> Path:
     """Ensure Apptainer image exists and return its path.
     
@@ -221,6 +222,9 @@ def ensure_image_exists(
         apptainer_dir: Directory containing Apptainer images
         tool: Tool name ('freesurfer', 'fmriprep', or 'qsiprep')
         version: Tool version
+        apptainer_no_https: If True, pass --no-https to apptainer build when
+            pulling docker:// images. This is insecure and should only be used
+            in trusted network environments.
         
     Returns:
         Path to Apptainer image
@@ -230,22 +234,34 @@ def ensure_image_exists(
     """
     if tool == "freesurfer":
         tool_owner = "freesurfer"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "fastsurfer":
         tool_owner = "deepmi"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "fmriprep":
         tool_owner = "nipreps"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "qsiprep":
         tool_owner = "pennlinc"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "qsirecon":
         tool_owner = "pennlinc"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "meld_graph":
         tool_owner = "meldproject"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "cvrmap":
         tool_owner = "ln2t"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "mri2print":
         tool_owner = "ln2t"
+        docker_repo = f"{tool_owner}/{tool}"
     elif tool == "bids_validator":
         tool_owner = "bids"
+        docker_repo = "bids/validator"
+    elif tool == "mriqc":
+        tool_owner = "nipreps"
+        docker_repo = f"{tool_owner}/{tool}"
     else:
         raise ValueError(f"Unsupported tool: {tool}")
     
@@ -265,14 +281,26 @@ def ensure_image_exists(
             f"Apptainer image not found: {image_path}\n"
             f"Attempting to build the {tool} image with Docker tag {docker_tag}..."
         )
-        build_cmd = f"apptainer build {image_path} docker://{tool_owner}/{tool}:{docker_tag}"
+        build_cmd = ["apptainer", "build"]
+        if apptainer_no_https:
+            logger.warning(
+                "Using insecure Apptainer image pull (--no-https). "
+                "TLS verification is disabled for docker:// image retrieval."
+            )
+            build_cmd.append("--no-https")
+        build_cmd.extend([
+            str(image_path),
+            f"docker://{docker_repo}:{docker_tag}",
+        ])
         # Use subprocess so we get robust return codes and signals
         try:
-            completed = subprocess.run(build_cmd, shell=True)
+            completed = subprocess.run(build_cmd)
             if completed.returncode != 0 or not image_path.exists():
                 raise FileNotFoundError(
                     f"Failed to build Apptainer image: {image_path}\n"
-                    f"Please check Apptainer installation and Docker image availability."
+                    f"Please check Apptainer installation and Docker image availability.\n"
+                    "If your environment has TLS certificate issues, re-run with "
+                    "--apptainer-no-https."
                 )
         except KeyboardInterrupt:
             logger.error("Apptainer build interrupted by user (KeyboardInterrupt)")
@@ -558,32 +586,80 @@ def build_apptainer_cmd(tool: str, **options) -> str:
             raise ValueError("FreeSurfer license file path is required")
         
         fs_subjects_dir = options.get('fs_subjects_dir')
+        participant_label = options.get('participant_label', 'unknown')
+
+        # Work dir and FreeSurfer staging MUST be on local (non-NFS) storage.
+        # NFS-backed bind mounts can become stale during a long fMRIPrep run,
+        # making /fsdir and /work inaccessible inside the container (ESTALE 116).
+        # Default to /tmp which is on the local disk; override with env vars.
+        #
+        # TemplateFlow cache is kept on the derivatives filesystem (NFS) because
+        # it is large (~GB) and should persist across runs to avoid re-downloads.
+        derivatives_root = Path(options['derivatives'])
+        work_root = Path(os.environ.get('LN2T_FMRIPREP_WORKDIR',
+                                        f"/tmp/ln2t_fmriprep_work"))
+        templateflow_root = Path(os.environ.get('LN2T_TEMPLATEFLOW_DIR',
+                                                 str(derivatives_root / '.templateflow')))
+
+        # Keep /work and /fsdir staging in sibling directories. This is critical
+        # because fMRIPrep's --clean-workdir removes contents of /work at startup;
+        # if /fsdir staging lives under /work, it can disappear mid-run.
+        subject_root = work_root / f"sub-{participant_label}"
+        work_dir_host = subject_root / "work"
+        fsdir_staging = subject_root / "fsdir_staging"
+        work_dir_host.mkdir(parents=True, exist_ok=True)
+        fsdir_staging.mkdir(parents=True, exist_ok=True)
+        templateflow_root.mkdir(parents=True, exist_ok=True)
         
         # Build bindings
         bindings = [
             f"-B {options['fs_license']}:/opt/freesurfer/license.txt:ro",
             f"-B {options['rawdata']}:/data:ro",
-            f"-B {options['derivatives']}:/out"
+            f"-B {options['derivatives']}:/out",
+            f"-B {work_dir_host}:/work",
+            f"-B {templateflow_root}:/templateflow"
         ]
         
         # Environment variables for FreeSurfer
-        env_flags = "--env FS_LICENSE=/opt/freesurfer/license.txt"
+        env_flags = (
+            "--env FS_LICENSE=/opt/freesurfer/license.txt "
+            "--env TEMPLATEFLOW_HOME=/templateflow "
+            "--env XDG_CACHE_HOME=/work/.cache"
+        )
         
-        # Add FreeSurfer subjects directory binding if available
+        # Add FreeSurfer subjects directory binding if available.
+        #
+        # fMRIPrep's fsdir_run_* node copies the container's fsaverage tree
+        # into SUBJECTS_DIR and also writes derived surfaces back into
+        # /fsdir/sub-<id>, so /fsdir must be fully writable and host-backed.
+        #
+        # Strategy: stage a writable copy of the subject tree inside the work
+        # area, then bind that staging dir as /fsdir. The host FreeSurfer
+        # derivatives remain immutable; fMRIPrep writes only to the staged copy.
+        # Staging also normalises session-labelled names (sub-<id>_ses-<session>)
+        # to the plain sub-<id> name fMRIPrep expects.
         fs_args = ""
-        if fs_subjects_dir:
-            bindings.append(f"-B {fs_subjects_dir}:/fsdir:ro")
+        fs_subject_dir = options.get('fs_subject_dir')  # raw subject dir from host
+        if fs_subject_dir:
+            staged_subject = fsdir_staging / f"sub-{participant_label}"
+            if fsdir_staging.exists():
+                shutil.rmtree(fsdir_staging)
+            fsdir_staging.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(fs_subject_dir, staged_subject)
+            logger.info(f"Staged writable FreeSurfer tree: {staged_subject}")
+            bindings.append(f"-B {fsdir_staging}:/fsdir")
             env_flags += " --env SUBJECTS_DIR=/fsdir"
             fs_args = " --fs-subjects-dir /fsdir"
         
         cmd = (
-            f"apptainer run "
+            f"apptainer run --cleanenv --containall --writable-tmpfs "
             f"{' '.join(bindings)} "
             f"{env_flags} "
-            f"--cleanenv "
             f"{options['apptainer_img']} "
             f"/data /out participant "
             f"--participant-label {options['participant_label']} "
+            f"--work-dir /work "
+            f"--clean-workdir "
             f"--skip-bids-validation{fs_args}"
         )
         if tool_args:
@@ -785,11 +861,58 @@ def build_apptainer_cmd(tool: str, **options) -> str:
     elif tool == "bids_validator":
         # BIDS Validator for dataset validation
         cmd = (
-            f"apptainer run "
+            f"apptainer exec "
             f"-B {options['rawdata']}:/data:ro "
+            f"--env DENO_DIR=/tmp/deno-dir "
             f"{options['apptainer_img']} "
-            f"/data"
+            f"deno -A /src/bids-validator.js /data"
         )
+        if tool_args:
+            cmd += f" {tool_args}"
+        return cmd
+
+    elif tool == "mriqc":
+        # MRIQC for participant- and group-level quality analysis.
+        analysis_level = options.get('analysis_level', 'participant')
+        if analysis_level not in ['participant', 'group']:
+            raise ValueError("MRIQC analysis_level must be 'participant' or 'group'")
+
+        # Mount FreeSurfer license in standard location for SynthStrip compatibility.
+        cmd = (
+            f"apptainer run --cleanenv --containall --writable-tmpfs "
+            f"-B {options['rawdata']}:/data:ro "
+            f"-B {options['derivatives']}:/out "
+            f"-B {options['fs_license']}:/opt/freesurfer/license.txt:ro "
+            f"--env TMPDIR=/out/.tmp "
+            f"--env FS_LICENSE=/opt/freesurfer/license.txt "
+            f"--env PYTHONNOUSERSITE=1 "
+            f"--env PYTHONPATH= "
+            f"{options['apptainer_img']} "
+            f"/data /out {analysis_level}"
+        )
+
+        if analysis_level == 'participant':
+            participant_label = options.get('participant_label')
+            if not participant_label:
+                raise ValueError("participant_label is required for MRIQC participant-level runs")
+            cmd += f" --participant-label {participant_label}"
+
+        # Enforce privacy-preserving behavior by default.
+        if options.get('enforce_no_sub', False) and '--no-sub' not in tool_args:
+            tool_args = f"{tool_args} --no-sub".strip()
+
+        # Keep MRIQC intermediate files in writable bound storage by default.
+        if '--work-dir' not in tool_args and '-w ' not in tool_args:
+            tool_args = f"{tool_args} --work-dir /out/.mriqc_work".strip()
+
+        # Set conservative defaults to reduce OOM risk unless user overrides.
+        if '--nprocs' not in tool_args and '--n_procs' not in tool_args and '--n-cpus' not in tool_args:
+            tool_args = f"{tool_args} --nprocs 2".strip()
+        if '--omp-nthreads' not in tool_args and '--ants-nthreads' not in tool_args:
+            tool_args = f"{tool_args} --omp-nthreads 1".strip()
+        if '--mem ' not in tool_args and '--mem=' not in tool_args and '--mem_gb' not in tool_args and '--mem-gb' not in tool_args:
+            tool_args = f"{tool_args} --mem 8".strip()
+
         if tool_args:
             cmd += f" {tool_args}"
         return cmd

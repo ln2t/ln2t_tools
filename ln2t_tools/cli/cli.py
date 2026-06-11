@@ -15,7 +15,7 @@ from ln2t_tools.utils.defaults import (
 )
 
 # Import tool registry for dynamic tool loading
-from ln2t_tools.tools import get_all_tools, auto_discover_tools
+from ln2t_tools.tools import get_all_tools, auto_discover_tools, get_tool_discovery_errors
 
 # Custom logging levels
 MINIMAL = 25  # Between INFO (20) and WARNING (30)
@@ -368,6 +368,13 @@ def add_common_arguments(parser, exclude_participant_label=False):
         default=DEFAULT_APPTAINER_DIR,
         help="Path to Apptainer images directory"
     )
+
+    paths.add_argument(
+        "--apptainer-no-https",
+        action="store_true",
+        help="Use insecure HTTP for docker:// pulls during Apptainer image builds "
+             "(adds --no-https). Only use this as a workaround for certificate issues."
+    )
     
     paths.add_argument(
         "--fs-version",
@@ -487,6 +494,15 @@ def parse_args() -> argparse.Namespace:
     """
     # Auto-discover tools from the tools/ directory
     auto_discover_tools()
+    discovery_errors = get_tool_discovery_errors()
+    if discovery_errors:
+        details = "; ".join(
+            f"{name}: {error}" for name, error in sorted(discovery_errors.items())
+        )
+        warnings.warn(
+            "Some tools could not be loaded and will not appear in CLI help: " + details,
+            RuntimeWarning,
+        )
     
     description = textwrap.dedent(f"""
     {Colors.BOLD}{Colors.GREEN}╔══════════════════════════════════════════════════════════════════════════════╗
@@ -794,7 +810,29 @@ def parse_args() -> argparse.Namespace:
         help="Show what would be done without actually copying files (for --pre-import)"
     )
 
-    return parser.parse_args()
+    # argparse treats values that start with "-" as potential options for
+    # optional arguments, which breaks common usage like:
+    #   --tool-args "--ignoreWarnings"
+    # Normalize this specific pattern into --tool-args=<value> before parsing.
+    argv = sys.argv[1:]
+    normalized_argv = []
+    i = 0
+    while i < len(argv):
+        token = argv[i]
+        if token == "--tool-args":
+            if i + 1 < len(argv):
+                normalized_argv.append(f"--tool-args={argv[i + 1]}")
+                i += 2
+                continue
+            # Let argparse raise the standard "expected one argument" error.
+            normalized_argv.append(token)
+            i += 1
+            continue
+
+        normalized_argv.append(token)
+        i += 1
+
+    return parser.parse_args(normalized_argv)
 
 
 def setup_terminal_colors() -> None:

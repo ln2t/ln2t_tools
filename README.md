@@ -4,7 +4,7 @@
 
 **Neuroimaging pipeline manager for the [LN2T](https://ln2t.ulb.be/)**
 
-[About](#about) | [Installation](#installation) | [Quick Start](#quick-start) | [Data Organization](#data-and-code-organization) | [CLI Options](#cli-options) | [Examples](#examples) | [Advanced Documentation](#advanced-documentation)
+[About](#about) | [Installation](#installation) | [Quick Start](#quick-start) | [Data Organization](#data-and-code-organization) | [CLI Options](#cli-options) | [Examples](#examples) | [Agent Integration](#agent-driven-pipeline-integration) | [Advanced Documentation](#advanced-documentation)
 
 </div>
 
@@ -60,6 +60,22 @@ Then reload your shell:
 ```bash
 source ~/.bashrc
 ```
+
+### Multi-user Installation (All Workstation Users)
+
+If `ln2t_tools` is installed by an admin account but should autocomplete for all users,
+run installation with permissions that can write to system bash-completion directories:
+
+```bash
+sudo -H pip install -U .
+sudo -H python -m ln2t_tools.install.post_install
+```
+
+The installer will place completion in a system path (for example
+`/usr/share/bash-completion/completions/ln2t_tools` or `/etc/bash_completion.d/ln2t_tools`),
+which is loaded for every user shell.
+
+Each user should open a new login shell (or run `source /etc/bash.bashrc`) after installation.
 
 ### Apptainer Configuration
 
@@ -148,6 +164,7 @@ ln2t_tools freesurfer --dataset <dataset_name> \
 - **QSIPrep** - `qsiprep`: Diffusion MRI preprocessing
 - **QSIRecon** - `qsirecon`: Diffusion MRI reconstruction
 - **MELD Graph** - `meld_graph`: Lesion detection
+- **MRIQC** - `mriqc`: MRI quality metrics and reports
 
 ## Data and Code Organization
 
@@ -315,6 +332,11 @@ ln2t_tools fmriprep --dataset mydata --participant-label 001 002 003
 ln2t_tools qsiprep --dataset mydata --output-label "my_custom_run"
 ```
 
+**Run MRIQC participant-level and group-level analysis:**
+```bash
+ln2t_tools mriqc --dataset mydata --participant-level --group-level
+```
+
 ### Using Tool-Specific Arguments
 
 Pass arguments directly to tools using `--tool-args`:
@@ -347,12 +369,24 @@ This helps when:
 
 For more examples and detailed workflows, see [Examples](#examples).
 
+## Agent-Driven Pipeline Integration
+
+You can streamline new pipeline integration by delegating implementation to a coding agent. There is a single prompt to provide to your agent; this prompt requires the agent to ask you all details about the new tools before starting implementation, including the name of the tool, link to documentation, etc.
+
+The prompt is located here: [Agent Prompt Template](docs/agent_workflows/agent_prompt_add_tool.md).
+
+You may also consult the [Tool from Webpage Workflow](docs/agent_workflows/tool_from_webpage.md).
+
+
+
 ## Advanced Documentation
 
 For advanced topics and detailed configuration, see the following guides:
 
 - [Data Import Guide](docs/data_import.md) - Convert raw neuroimaging data to BIDS format (DICOM, MRS, Physio, MEG)
 - [Adding a New Tool](docs/adding_new_tool.md) - Develop and integrate new neuroimaging pipelines with custom Apptainer recipes
+- [Tool from Webpage Workflow](docs/agent_workflows/tool_from_webpage.md) - Agent-first process to implement a pipeline from a webpage URL
+- [Agent Prompt Template](docs/agent_workflows/agent_prompt_add_tool.md) - Copy/paste prompt for coding agents
 - [Instance Management](docs/instance_management.md) - Control parallel processing limits and resource usage
 - [MELD Graph Setup](docs/meld_graph.md) - Advanced configuration for focal cortical dysplasia detection
 

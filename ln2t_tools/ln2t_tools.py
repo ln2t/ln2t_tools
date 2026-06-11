@@ -34,6 +34,13 @@ from ln2t_tools.utils.demographics import (
 )
 from ln2t_tools.tools.cvrmap import CvrMapTool
 from ln2t_tools.tools.bids_validator import BidsValidatorTool
+try:
+    from ln2t_tools.tools.mriqc import MriqcTool
+    _MRIQC_IMPORT_ERROR = None
+except (ModuleNotFoundError, ImportError) as exc:
+    # Keep startup resilient when an installed build is missing optional tool subpackages.
+    MriqcTool = None
+    _MRIQC_IMPORT_ERROR = exc
 from ln2t_tools.utils.hpc import (
     submit_hpc_job,
     submit_multiple_jobs,
@@ -63,6 +70,11 @@ from ln2t_tools.utils.defaults import (
     DEFAULT_BIDS_VALIDATOR_VERSION,
     DEFAULT_MRI2PRINT_VERSION
 )
+try:
+    from ln2t_tools.utils.defaults import DEFAULT_MRIQC_VERSION
+except ImportError:
+    # Backward-compat fallback for mixed installs with older defaults.py.
+    DEFAULT_MRIQC_VERSION = "24.0.2"
 from ln2t_tools.import_data import import_dicom, import_mrs, pre_import_mrs, import_physio, pre_import_physio, import_meg
 from ln2t_tools.import_data.dicom import discover_participants_from_dicom_dir
 
@@ -73,6 +85,15 @@ handler = logging.StreamHandler()
 handler.setFormatter(ColoredLoggerFormatter())
 root_logger.addHandler(handler)
 logger = logging.getLogger(__name__)
+
+
+def _require_mriqc_tool_available():
+    """Raise a clear error if MRIQC was requested but the module is missing."""
+    if MriqcTool is None:
+        raise ModuleNotFoundError(
+            "MRIQC tool module is not available in this installation "
+            "(missing 'ln2t_tools.tools.mriqc'). Reinstall/upgrade ln2t_tools."
+        ) from _MRIQC_IMPORT_ERROR
 
 def get_available_datasets(rawdata_dir: str) -> List[str]:
     """Get list of available BIDS datasets in the rawdata directory."""
@@ -772,6 +793,7 @@ def setup_directories(args) -> tuple[Path, Path, Path]:
               else DEFAULT_QSIRECON_VERSION if args.tool == 'qsirecon'
               else DEFAULT_MELDGRAPH_VERSION if args.tool == 'meld_graph'
               else DEFAULT_CVRMAP_VERSION if args.tool == 'cvrmap'
+              else DEFAULT_MRIQC_VERSION if args.tool == 'mriqc'
               else None)
     output_dir = dataset_derivatives / (args.output_label or 
                                       f"{args.tool}_{args.version or version}")
@@ -792,6 +814,7 @@ def launch_and_check(apptainer_cmd: str, tool_name: str, participant_label: str)
         RuntimeError: If the command fails
     """
     exit_code = launch_apptainer(apptainer_cmd=apptainer_cmd)
+
     if exit_code != 0:
         error_msg = f"{tool_name} failed for participant {participant_label} with exit code {exit_code}"
         logger.error(error_msg)
@@ -1133,7 +1156,10 @@ def process_fmriprep_subject(
     
     if fs_output_dir:
         logger.info(f"Using existing FreeSurfer output: {fs_output_dir}")
-        fs_subjects_dir = fs_output_dir
+        # Pass the raw subject dir to build_apptainer_cmd; staging into a
+        # writable copy happens there where work_dir_host is already defined.
+        fs_subject_dir = fs_output_dir
+        fs_subjects_dir = None  # not used directly; staging dir computed in build_apptainer_cmd
     elif allow_fs_reconall:
         logger.info("No existing FreeSurfer output found, but --fmriprep-reconall enabled, will allow fMRIPrep to run reconstruction")
         fs_subjects_dir = None
@@ -1158,7 +1184,8 @@ def process_fmriprep_subject(
         derivatives=str(output_dir),
         participant_label=participant_label,
         apptainer_img=apptainer_img,
-        fs_subjects_dir=fs_subjects_dir,
+        fs_subjects_dir=str(fs_subjects_dir) if fs_subjects_dir else None,
+        fs_subject_dir=str(fs_subject_dir) if 'fs_subject_dir' in locals() else None,
         allow_fs_reconall=allow_fs_reconall,
         tool_args=getattr(args, 'tool_args', '')
     )
@@ -1882,7 +1909,8 @@ def main(args=None) -> None:
                             DEFAULT_MELDGRAPH_VERSION if args.tool == 'meld_graph' else \
                             DEFAULT_CVRMAP_VERSION if args.tool == 'cvrmap' else \
                             DEFAULT_BIDS_VALIDATOR_VERSION if args.tool == 'bids_validator' else \
-                            DEFAULT_MRI2PRINT_VERSION if args.tool == 'mri2print' else None
+                            DEFAULT_MRI2PRINT_VERSION if args.tool == 'mri2print' else \
+                            DEFAULT_MRIQC_VERSION if args.tool == 'mriqc' else None
             tools_to_run = {args.tool: getattr(args, 'version', None) or default_version}
             
             logger.info(f"Tools to run for {dataset}: {tools_to_run}")
@@ -1910,7 +1938,12 @@ def main(args=None) -> None:
                         )
                         check_apptainer_is_installed()
                         apptainer_dir = Path(args.apptainer_dir)
-                        apptainer_img = ensure_image_exists(apptainer_dir, args.tool, meld_version)
+                        apptainer_img = ensure_image_exists(
+                            apptainer_dir,
+                            args.tool,
+                            meld_version,
+                            apptainer_no_https=getattr(args, 'apptainer_no_https', False),
+                        )
                         if download_meld_weights(
                             str(apptainer_img),
                             meld_data_dir,
@@ -1954,7 +1987,12 @@ def main(args=None) -> None:
                         
                         check_apptainer_is_installed()
                         apptainer_dir = Path(args.apptainer_dir)
-                        apptainer_img = ensure_image_exists(apptainer_dir, "meld_graph", args.version or DEFAULT_MELDGRAPH_VERSION)
+                        apptainer_img = ensure_image_exists(
+                            apptainer_dir,
+                            "meld_graph",
+                            args.version or DEFAULT_MELDGRAPH_VERSION,
+                            apptainer_no_https=getattr(args, 'apptainer_no_https', False),
+                        )
                         
                         # Prepare inputs: config, subjects list, demographics
                         meld_data_dir, meld_config_dir, meld_output_dir = setup_meld_data_structure(
@@ -2057,7 +2095,7 @@ def main(args=None) -> None:
 
                 # Process each tool for this dataset
                 for tool, version in tools_to_run.items():
-                    if tool not in ["freesurfer", "fastsurfer", "fmriprep", "qsiprep", "qsirecon", "meld_graph", "cvrmap", "bids_validator", "mri2print"]:
+                    if tool not in ["freesurfer", "fastsurfer", "fmriprep", "qsiprep", "qsirecon", "meld_graph", "cvrmap", "bids_validator", "mri2print", "mriqc"]:
                         logger.warning(f"Unsupported tool {tool} for dataset {dataset}, skipping")
                         continue
                     
@@ -2073,7 +2111,7 @@ def main(args=None) -> None:
                         
                         # Only check FreeSurfer license for tools that require it
                         # CVRmap does not use FreeSurfer
-                        tools_requiring_fs_license = ["freesurfer", "fastsurfer", "fmriprep", "qsiprep", "qsirecon", "meld_graph"]
+                        tools_requiring_fs_license = ["freesurfer", "fastsurfer", "fmriprep", "qsiprep", "qsirecon", "meld_graph", "mriqc"]
                         if tool in tools_requiring_fs_license:
                             check_file_exists(args.fs_license)
 
@@ -2123,7 +2161,12 @@ def main(args=None) -> None:
                             apptainer_img = None
                         else:
                             # Local execution: ensure local Apptainer image exists (build if needed)
-                            apptainer_img = ensure_image_exists(args.apptainer_dir, tool, version)
+                            apptainer_img = ensure_image_exists(
+                                args.apptainer_dir,
+                                tool,
+                                version,
+                                apptainer_no_https=getattr(args, 'apptainer_no_https', False),
+                            )
 
                         # Check if HPC submission is requested
                         if getattr(args, 'hpc', False):
@@ -2290,12 +2333,51 @@ def main(args=None) -> None:
                                         dataset_derivatives=dataset_derivatives,
                                         apptainer_img=apptainer_img
                                     )
-                                log_minimal(logger, f"✓ Successfully processed participant {participant_label} with {tool}")
+                                elif tool == "mriqc":
+                                    mriqc_participant_level = getattr(args, 'participant_level', False)
+                                    mriqc_group_level = getattr(args, 'group_level', False)
+                                    mriqc_ran_participant = False
+                                    if not mriqc_participant_level and not mriqc_group_level:
+                                        mriqc_participant_level = True
+                                        args.participant_level = True
+
+                                    if mriqc_participant_level:
+                                        _require_mriqc_tool_available()
+                                        processed = MriqcTool.process_subject(
+                                            layout=layout,
+                                            participant_label=participant_label,
+                                            args=args,
+                                            dataset_rawdata=dataset_rawdata,
+                                            dataset_derivatives=dataset_derivatives,
+                                            apptainer_img=apptainer_img
+                                        )
+                                        if not processed:
+                                            dataset_success = False
+                                            continue
+                                        mriqc_ran_participant = True
+                                if tool != "mriqc" or mriqc_ran_participant:
+                                    log_minimal(logger, f"✓ Successfully processed participant {participant_label} with {tool}")
                             except Exception as e:
                                 logger.error(f"Error processing participant {participant_label} with {tool}: {str(e)}")
                                 dataset_success = False
                                 # Continue with next participant
                                 continue
+
+                        if tool == "mriqc" and getattr(args, 'group_level', False):
+                            log_minimal(logger, f"Running group-level analysis with {tool} for dataset {dataset}")
+                            _require_mriqc_tool_available()
+                            processed = MriqcTool.process_subject(
+                                layout=layout,
+                                participant_label=None,
+                                args=args,
+                                dataset_rawdata=dataset_rawdata,
+                                dataset_derivatives=dataset_derivatives,
+                                apptainer_img=apptainer_img
+                            )
+                            if not processed:
+                                dataset_success = False
+                                continue
+                            log_minimal(logger, f"✓ Successfully ran group-level analysis with {tool} for dataset {dataset}")
                                 
                     except Exception as e:
                         logger.error(f"Error setting up {tool} for dataset {dataset}: {str(e)}")
