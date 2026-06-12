@@ -986,7 +986,7 @@ def process_single_t1w(
         f"freesurfer_{args.version or DEFAULT_FS_VERSION}"
     ) / output_subdir
 
-    if output_participant_dir.exists():
+    if output_participant_dir.exists() and getattr(args, 'skip_existing', False):
         logger.info(f"Output exists, skipping: {output_participant_dir}")
         return
 
@@ -1125,7 +1125,7 @@ def process_fastsurfer_subject(
         output_label = args.output_label or f"fastsurfer_{args.version or DEFAULT_FASTSURFER_VERSION}"
         output_participant_dir = dataset_derivatives / output_label / output_subdir
 
-        if output_participant_dir.exists():
+        if output_participant_dir.exists() and getattr(args, 'skip_existing', False):
             logger.info(f"Output exists, skipping: {output_participant_dir}")
             continue
 
@@ -1255,7 +1255,7 @@ def process_fmriprep_subject(
         f"fmriprep_{args.version or DEFAULT_FMRIPREP_VERSION}"
     ) / output_subdir
 
-    if output_participant_dir.exists():
+    if output_participant_dir.exists() and getattr(args, 'skip_existing', False):
         logger.info(f"Output exists, skipping: {output_participant_dir}")
         return
 
@@ -1357,7 +1357,7 @@ def process_mri2print_subject(
     output_subdir = build_bids_subdir(participant_label)
     output_participant_dir = output_dir / output_subdir
     
-    if output_participant_dir.exists():
+    if output_participant_dir.exists() and getattr(args, 'skip_existing', False):
         logger.info(f"Output exists, skipping: {output_participant_dir}")
         return
     
@@ -1418,7 +1418,7 @@ def process_qsiprep_subject(
         f"qsiprep_{args.version or DEFAULT_QSIPREP_VERSION}"
     ) / output_subdir
 
-    if output_participant_dir.exists():
+    if output_participant_dir.exists() and getattr(args, 'skip_existing', False):
         logger.info(f"Output exists, skipping: {output_participant_dir}")
         return
 
@@ -1491,7 +1491,7 @@ def process_qsirecon_subject(
         f"qsirecon_{args.version or DEFAULT_QSIRECON_VERSION}"
     ) / output_subdir
 
-    if output_participant_dir.exists():
+    if output_participant_dir.exists() and getattr(args, 'skip_existing', False):
         logger.info(f"Output exists, skipping: {output_participant_dir}")
         return
 

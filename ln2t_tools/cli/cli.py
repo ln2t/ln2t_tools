@@ -328,6 +328,14 @@ def add_common_arguments(parser, exclude_participant_label=False):
         help="List participants in rawdata that are missing from tool derivatives. "
              "Shows which subjects need processing and provides a pre-typed command to run them."
     )
+
+    general.add_argument(
+        "--skip-existing",
+        action="store_true",
+        default=False,
+        help="Skip participants whose output directory already exists. "
+             "By default, processing is always attempted regardless of existing outputs."
+    )
     
     processing = parser.add_argument_group(
         f'{Colors.BOLD}Processing Options{Colors.END}'
