@@ -165,11 +165,11 @@ class MriqcTool(BaseTool):
         output_root = dataset_derivatives / output_label
 
         if participant_label is None:
-            if cls._group_outputs_exist(output_root):
+            if cls._group_outputs_exist(output_root) and getattr(args, 'skip_existing', False):
                 logger.info(f"Group-level MRIQC output exists, skipping: {output_root}")
                 return True
         else:
-            if cls._participant_outputs_exist(output_root, participant_label):
+            if cls._participant_outputs_exist(output_root, participant_label) and getattr(args, 'skip_existing', False):
                 logger.info(f"Output exists, skipping: {output_root / f'sub-{participant_label}'}")
                 return True
 

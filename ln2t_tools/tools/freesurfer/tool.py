@@ -320,7 +320,7 @@ Typical runtime: 6-12 hours per subject
             output_dir = cls.get_output_dir(
                 dataset_derivatives, participant_label, args, session, run
             )
-            if output_dir.exists():
+            if output_dir.exists() and getattr(args, 'skip_existing', False):
                 logger.info(f"Output exists, skipping: {output_dir}")
                 continue
             
