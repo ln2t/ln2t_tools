@@ -607,9 +607,11 @@ def build_apptainer_cmd(tool: str, **options) -> str:
         subject_root = work_root / f"sub-{participant_label}"
         work_dir_host = subject_root / "work"
         fsdir_staging = subject_root / "fsdir_staging"
+        tmp = subject_root / "tmp"
         work_dir_host.mkdir(parents=True, exist_ok=True)
         fsdir_staging.mkdir(parents=True, exist_ok=True)
         templateflow_root.mkdir(parents=True, exist_ok=True)
+        tmp.mkdir(parents=True, exist_ok=True)
         
         # Build bindings
         bindings = [
@@ -617,7 +619,8 @@ def build_apptainer_cmd(tool: str, **options) -> str:
             f"-B {options['rawdata']}:/data:ro",
             f"-B {options['derivatives']}:/out",
             f"-B {work_dir_host}:/work",
-            f"-B {templateflow_root}:/templateflow"
+            f"-B {templateflow_root}:/templateflow",
+            f"-B {tmp}:/tmp"
         ]
         
         # Environment variables for FreeSurfer
