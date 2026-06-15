@@ -18,7 +18,7 @@
 - **HPC support**: Seamlessly submit jobs to high-performance computing clusters (CECI, etc.)
 - **Modular architecture**: Easily extensible with new tools and pipelines
 
-For a comprehensive guide on data organization, visit the [LN2T data repository](https://github.com/ln2t/ln2t_data).
+For a comprehensive guide on data organization, visit the [LN2T data repository](https://gitlab.ulb.be/ln2t/ln2t_data).
 
 ## Installation
 
