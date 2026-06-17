@@ -4,6 +4,8 @@ from pathlib import Path
 # Resource management
 MAX_PARALLEL_INSTANCES = 10
 LOCKFILE_DIR = Path("/tmp/ln2t_tools_locks")
+LOCKFILE_GROUP = "ln2t-members"
+DEFAULT_FMRIPREP_WORKDIR = Path.home() / Path(".tmp") / Path("ln2t_fmriprep_work")
 
 # Default directories
 DEFAULT_RAWDATA = Path.home() / Path("rawdata")
