@@ -9,6 +9,8 @@ import json
 import socket
 import getpass
 import re
+import grp
+import stat
 from pathlib import Path
 from typing import List, Optional, Dict
 from warnings import warn
@@ -21,7 +23,9 @@ from ln2t_tools.utils.defaults import (
     DEFAULT_DERIVATIVES,
     DEFAULT_CODE,
     MAX_PARALLEL_INSTANCES,
-    LOCKFILE_DIR
+    LOCKFILE_DIR,
+    LOCKFILE_GROUP,
+    DEFAULT_FMRIPREP_WORKDIR,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,9 +36,56 @@ class InstanceManager:
     def __init__(self, max_instances: int = MAX_PARALLEL_INSTANCES):
         self.max_instances = max_instances
         self.lockfile_dir = LOCKFILE_DIR
-        self.lockfile_dir.mkdir(exist_ok=True)
+        self._ensure_lockfile_dir_permissions()
         self.lockfile_path = None
         self.lock_fd = None
+
+    def _ensure_lockfile_dir_permissions(self) -> None:
+        """Create lock directory and enforce shared-group semantics.
+
+        The directory is kept setgid so lock files inherit the shared group.
+        """
+        self.lockfile_dir.mkdir(parents=True, exist_ok=True)
+
+        desired_group = os.environ.get("LN2T_LOCKFILE_GROUP", LOCKFILE_GROUP)
+        desired_gid = None
+        if desired_group:
+            try:
+                desired_gid = grp.getgrnam(desired_group).gr_gid
+            except KeyError:
+                logger.warning(
+                    "Configured lock group '%s' does not exist on this system",
+                    desired_group,
+                )
+
+        try:
+            current_stat = self.lockfile_dir.stat()
+
+            # Keep group sticky for new files and allow collaborative writes.
+            desired_mode = stat.S_IMODE(current_stat.st_mode) | stat.S_ISGID | 0o775
+            if stat.S_IMODE(current_stat.st_mode) != desired_mode:
+                os.chmod(self.lockfile_dir, desired_mode)
+
+            # Best-effort group correction; this may fail without ownership/privileges.
+            if desired_gid is not None and current_stat.st_gid != desired_gid:
+                try:
+                    os.chown(self.lockfile_dir, -1, desired_gid)
+                except PermissionError:
+                    logger.warning(
+                        "Unable to set group '%s' on %s. "
+                        "Ask an admin to run: chgrp %s %s && chmod 2775 %s",
+                        desired_group,
+                        self.lockfile_dir,
+                        desired_group,
+                        self.lockfile_dir,
+                        self.lockfile_dir,
+                    )
+        except OSError as exc:
+            logger.warning(
+                "Failed to enforce lock directory permissions for %s: %s",
+                self.lockfile_dir,
+                exc,
+            )
         
     def acquire_instance_lock(self, dataset: str = None, tool: str = None, participants: List[str] = None) -> bool:
         """Acquire a lock for this instance.
@@ -63,6 +114,8 @@ class InstanceManager:
         
         try:
             self.lock_fd = open(self.lockfile_path, 'w')
+            # Ensure lock files remain writable by the shared group.
+            os.chmod(self.lockfile_path, 0o664)
             fcntl.flock(self.lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             
             # Create lock data structure
@@ -597,7 +650,7 @@ def build_apptainer_cmd(tool: str, **options) -> str:
         # it is large (~GB) and should persist across runs to avoid re-downloads.
         derivatives_root = Path(options['derivatives'])
         work_root = Path(os.environ.get('LN2T_FMRIPREP_WORKDIR',
-                                        f"/tmp/ln2t_fmriprep_work"))
+                        str(DEFAULT_FMRIPREP_WORKDIR)))
         templateflow_root = Path(os.environ.get('LN2T_TEMPLATEFLOW_DIR',
                                                  str(derivatives_root / '.templateflow')))
 
