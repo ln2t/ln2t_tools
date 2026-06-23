@@ -94,6 +94,15 @@ Typical runtime: 2-6 hours per subject (depending on data)
             help="Allow fMRIPrep to run FreeSurfer reconstruction if pre-computed outputs are not found. "
                  "By default, fMRIPrep requires existing FreeSurfer outputs and will skip processing if not found."
         )
+
+        parser.add_argument(
+            "--task",
+            nargs='+',
+            metavar='TASK',
+            help="Run fMRIPrep sequentially for each specified BOLD task. "
+                 "This avoids loading all tasks in one run and reduces peak memory usage. "
+                 "Example: --task rest nback"
+        )
     
     @classmethod
     def validate_args(cls, args: argparse.Namespace) -> bool:
