@@ -1,6 +1,7 @@
 import os
 import logging
 import shutil
+import shlex
 from typing import Optional, List, Dict
 from pathlib import Path
 import re
@@ -1281,24 +1282,47 @@ def process_fmriprep_subject(
         )
         return
 
-    # Build and launch fMRIPrep command
-    # Tool-specific options (--output-spaces, --nprocs, etc.) are passed via --tool-args
+    # Build and launch fMRIPrep command.
+    # Tool-specific options (--output-spaces, --nprocs, etc.) are passed via --tool-args.
     output_dir = dataset_derivatives / (args.output_label or f"fmriprep_{args.version or DEFAULT_FMRIPREP_VERSION}")
     output_dir.mkdir(parents=True, exist_ok=True)
-    
-    apptainer_cmd = build_apptainer_cmd(
-        tool="fmriprep",
-        fs_license=args.fs_license,
-        rawdata=str(dataset_rawdata),
-        derivatives=str(output_dir),
-        participant_label=participant_label,
-        apptainer_img=apptainer_img,
-        fs_subjects_dir=str(fs_subjects_dir) if fs_subjects_dir else None,
-        fs_subject_dir=str(fs_subject_dir) if 'fs_subject_dir' in locals() else None,
-        allow_fs_reconall=allow_fs_reconall,
-        tool_args=getattr(args, 'tool_args', '')
-    )
-    launch_and_check(apptainer_cmd, "fMRIPrep", participant_label)
+
+    base_tool_args = (getattr(args, 'tool_args', '') or '').strip()
+    task_labels = getattr(args, 'task', None) or []
+
+    if task_labels and re.search(r'(^|\s)--task(?:\s|=)', base_tool_args):
+        logger.error(
+            "Detected both --task and a task argument inside --tool-args. "
+            "Please provide task selection in only one place."
+        )
+        return
+
+    run_task_labels = task_labels if task_labels else [None]
+
+    for task_label in run_task_labels:
+        tool_args = base_tool_args
+        run_desc = "all tasks"
+        participant_desc = participant_label
+        if task_label:
+            run_desc = f"task {task_label}"
+            participant_desc = f"{participant_label} (task={task_label})"
+            tool_args = f"{tool_args} --task {shlex.quote(task_label)}".strip()
+
+        logger.info(f"Running fMRIPrep for participant {participant_label}, {run_desc}")
+
+        apptainer_cmd = build_apptainer_cmd(
+            tool="fmriprep",
+            fs_license=args.fs_license,
+            rawdata=str(dataset_rawdata),
+            derivatives=str(output_dir),
+            participant_label=participant_label,
+            apptainer_img=apptainer_img,
+            fs_subjects_dir=str(fs_subjects_dir) if fs_subjects_dir else None,
+            fs_subject_dir=str(fs_subject_dir) if 'fs_subject_dir' in locals() else None,
+            allow_fs_reconall=allow_fs_reconall,
+            tool_args=tool_args
+        )
+        launch_and_check(apptainer_cmd, "fMRIPrep", participant_desc)
 
 def process_mri2print_subject(
     layout: BIDSLayout,

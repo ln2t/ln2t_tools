@@ -345,6 +345,24 @@ ln2t_tools qsiprep --dataset mydata --participant-label 001 \
     --tool-args "--output-resolution 1.5"
 ```
 
+### fMRIPrep Memory-Safe Task Splitting
+
+For datasets with multiple fMRI tasks, fMRIPrep can load all task data in memory in a single run, which may cause memory crashes.
+
+`ln2t_tools` already processes multiple participants sequentially (one run per participant) when using `--participant-label` to reduce memory pressure.
+You can now apply the same strategy to tasks with `--task`, which launches one fMRIPrep run per task:
+
+```bash
+ln2t_tools fmriprep --dataset mydata --participant-label 001 002 \
+    --task rest nback stroop
+```
+
+This is equivalent to running each participant with separate fMRIPrep calls such as `--tool-args "--task rest"`, then `--tool-args "--task nback"`, etc., but automated in a single command.
+
+Important:
+- Use either `--task ...` or `--tool-args "--task ..."`.
+- Do not provide both at the same time.
+
 ### HPC Submission
 
 Submit jobs to a cluster:
