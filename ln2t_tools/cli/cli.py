@@ -1,12 +1,9 @@
 import argparse
-import os
 import warnings
 import traceback
 import sys
 import logging
 import textwrap
-import re
-from datetime import datetime
 from pathlib import Path
 from typing import Optional, List
 from types import TracebackType  # Add this import
@@ -93,24 +90,6 @@ class ColoredLoggerFormatter(logging.Formatter):
         return formatted
 
 
-class PlainFileFormatter(logging.Formatter):
-    """Formatter for file logs that strips ANSI color escapes."""
-
-    ANSI_ESCAPE_RE = re.compile(r'\x1B\[[0-?]*[ -/]*[@-~]')
-
-    def format(self, record):
-        message = super().format(record)
-        return self.ANSI_ESCAPE_RE.sub('', message)
-
-
-def get_default_log_path() -> Path:
-    """Return a per-invocation log file path in the user's HOME directory."""
-    log_dir = Path.home() / ".ln2t_tools" / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    return log_dir / f"ln2t_tools_{timestamp}_{os.getpid()}.log"
-
-
 def configure_logging(verbosity: str) -> None:
     """Configure logging based on verbosity level.
     
@@ -157,22 +136,6 @@ def configure_logging(verbosity: str) -> None:
     console_handler.setLevel(level)
     console_handler.setFormatter(formatter)
     root_logger.addHandler(console_handler)
-
-    # Add default per-user file handler in HOME for persistent logs.
-    # File logging is always enabled and captures all levels.
-    try:
-        file_handler = logging.FileHandler(get_default_log_path(), encoding='utf-8')
-        file_handler.setLevel(logging.DEBUG)
-        file_handler.setFormatter(
-            PlainFileFormatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-        )
-        root_logger.addHandler(file_handler)
-    except Exception as exc:
-        # Never fail CLI startup if file logging cannot be initialized.
-        root_logger.warning(f"Could not initialize file logging in HOME: {exc}")
-
-    # Route Python warnings through logging so they are captured by file handler.
-    logging.captureWarnings(True)
     
     # Configure ln2t_tools and submodule loggers
     for logger_name in ['ln2t_tools', 'ln2t_tools.cli', 'ln2t_tools.tools', 'ln2t_tools.utils', 'ln2t_tools.import_data']:
@@ -900,10 +863,6 @@ def setup_terminal_colors() -> None:
         exc_traceback: TracebackType  # Now TracebackType is properly imported
     ) -> None:
         """Format exception messages with color."""
-        logging.getLogger("ln2t_tools").critical(
-            "Unhandled exception",
-            exc_info=(exc_type, exc_value, exc_traceback)
-        )
         tb_str = "".join(traceback.format_exception(exc_type, exc_value, exc_traceback))
         print(f"{Colors.RED}{tb_str}{Colors.END}", file=sys.stderr)
 
