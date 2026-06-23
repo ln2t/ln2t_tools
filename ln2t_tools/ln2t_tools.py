@@ -1237,10 +1237,11 @@ def process_fmriprep_subject(
     # Check for existing FreeSurfer output with fallback for multi-session datasets
     # This handles the case where session A has anat+func, session B has only func
     entities = layout.parse_file_entities(t1w_files[0])
+    fs_version = getattr(args, 'fs_version', None) or DEFAULT_FMRIPREP_FS_VERSION
     fs_output_dir, fallback_warning = get_freesurfer_output_with_fallback(
         derivatives_dir=dataset_derivatives,
         participant_label=participant_label,
-        version=DEFAULT_FMRIPREP_FS_VERSION,
+        version=fs_version,
         requested_session=entities.get('session'),
         run=entities.get('run')
     )
