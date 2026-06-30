@@ -2,7 +2,11 @@ from setuptools import setup, find_packages
 from setuptools.command.develop import develop
 from setuptools.command.install import install
 import os
+import logging
 import sys
+
+
+logger = logging.getLogger(__name__)
 
 # Function to read the contents of the requirements file
 def read_requirements():
@@ -18,8 +22,8 @@ class PostDevelopCommand(develop):
             from ln2t_tools.install.post_install import install_completion
             install_completion()
         except (ImportError, ModuleNotFoundError) as e:
-            print(f"Warning: Could not run post-install hook: {e}", file=sys.stderr)
-            print("The package will still be installed successfully.", file=sys.stderr)
+            logger.warning("Warning: Could not run post-install hook: %s", e)
+            logger.warning("The package will still be installed successfully.")
 
 class PostInstallCommand(install):
     """Post-installation for installation mode."""
@@ -30,8 +34,8 @@ class PostInstallCommand(install):
             from ln2t_tools.install.post_install import install_completion
             install_completion()
         except (ImportError, ModuleNotFoundError) as e:
-            print(f"Warning: Could not run post-install hook: {e}", file=sys.stderr)
-            print("The package will still be installed successfully.", file=sys.stderr)
+            logger.warning("Warning: Could not run post-install hook: %s", e)
+            logger.warning("The package will still be installed successfully.")
 
 setup(
     name="ln2t_tools",

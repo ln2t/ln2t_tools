@@ -58,10 +58,10 @@ def install_completion():
                 'Try running install as admin for system-wide completion.'
             )
 
-        print(f"✓ Installed completion script to {installed_path}")
+        logger.info("✓ Installed completion script to %s", installed_path)
         if install_mode == 'system':
-            print("✓ System-wide bash completion installed (available for all users)")
-            print("\nUsers may need to start a new login shell (or run: source /etc/bash.bashrc).")
+            logger.info("✓ System-wide bash completion installed (available for all users)")
+            logger.info("\nUsers may need to start a new login shell (or run: source /etc/bash.bashrc).")
         else:
             # For user-level fallback installs, source from .bashrc if needed.
             bashrc = Path.home() / '.bashrc'
@@ -71,14 +71,14 @@ def install_completion():
                     if str(installed_path) not in f.read():
                         with open(bashrc, 'a') as f:
                             f.write(source_line)
-            print(f"✓ Added sourcing to {bashrc}")
-            print("\nTo enable bash completion immediately, run:")
-            print("  source ~/.bashrc")
+            logger.info("✓ Added sourcing to %s", bashrc)
+            logger.info("\nTo enable bash completion immediately, run:")
+            logger.info("  source ~/.bashrc")
         
     except Exception as e:
-        print(f"Warning: Failed to install completion script: {e}", flush=True)
-        print(f"You can manually install it by running:", flush=True)
-        print(f"  python -m ln2t_tools.install.post_install", flush=True)
+        logger.warning("Warning: Failed to install completion script: %s", e)
+        logger.warning("You can manually install it by running:")
+        logger.warning("  python -m ln2t_tools.install.post_install")
         # Don't raise the exception - allow installation to continue
 
 if __name__ == '__main__':

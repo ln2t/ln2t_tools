@@ -60,9 +60,9 @@ def prompt_user_for_duplicate(files: List[Path]) -> Path:
         return files[0]
     
     # Display options
-    print(f"\n⚠️  Duplicate files with same preference level found:")
+    logger.warning("\n⚠️  Duplicate files with same preference level found:")
     for idx, fpath in enumerate(files, 1):
-        print(f"  {idx}. {fpath.name}")
+        logger.warning("  %s. %s", idx, fpath.name)
     
     # Loop until valid selection
     while True:
@@ -71,12 +71,12 @@ def prompt_user_for_duplicate(files: List[Path]) -> Path:
             choice = int(response)
             if 1 <= choice <= len(files):
                 selected = files[choice - 1]
-                print(f"✓ Selected: {selected.name}\n")
+                logger.info("✓ Selected: %s", selected.name)
                 return selected
             else:
-                print(f"Invalid choice. Please enter 1-{len(files)}.")
+                logger.warning("Invalid choice. Please enter 1-%s.", len(files))
         except ValueError:
-            print(f"Invalid input. Please enter a number 1-{len(files)}.")
+            logger.warning("Invalid input. Please enter a number 1-%s.", len(files))
 
 
 def get_fif_header_info(file_path: Path) -> Optional[Dict[str, Any]]:
