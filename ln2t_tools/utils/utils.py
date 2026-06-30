@@ -485,7 +485,23 @@ def get_freesurfer_output(
         subject_id += f"_run-{run}"
         
     fs_dir = derivatives_dir / f"freesurfer_{version}" / subject_id
-    return fs_dir if fs_dir.exists() and (fs_dir / "surf/rh.white").exists() else None
+    expected_white = fs_dir / "surf/rh.white"
+
+    if not fs_dir.exists():
+        logger.info("FreeSurfer directory does not exist: %s", fs_dir)
+        return None
+
+    if not expected_white.exists():
+        logger.warning(
+            "FreeSurfer directory exists but %s is missing. "
+            "This usually means FreeSurfer crashed or did not finish. "
+            "Check the logs %s in the FreeSurfer output directory for details.",
+            expected_white,
+            "scripts/recon-all.log",
+        )
+        return None
+
+    return fs_dir
 
 
 def get_freesurfer_output_with_fallback(
