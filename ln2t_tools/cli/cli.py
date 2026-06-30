@@ -17,9 +17,9 @@ from ln2t_tools.utils.defaults import (
 # Import tool registry for dynamic tool loading
 from ln2t_tools.tools import get_all_tools, auto_discover_tools, get_tool_discovery_errors
 
-# Custom logging levels
-MINIMAL = 25  # Between INFO (20) and WARNING (30)
-logging.addLevelName(MINIMAL, "MINIMAL")
+# Backward-compatible alias for the old minimal verbosity mode.
+MINIMAL = logging.INFO
+logger = logging.getLogger(__name__)
 
 
 class Colors:
@@ -59,28 +59,22 @@ class ColoredLoggerFormatter(logging.Formatter):
     LEVEL_COLORS = {
         'DEBUG': Colors.CYAN,
         'INFO': Colors.GREEN,
-        'MINIMAL': Colors.BLUE,
         'WARNING': Colors.YELLOW,
         'ERROR': Colors.RED,
         'CRITICAL': f'{Colors.RED}{Colors.BOLD}',
     }
 
     def format(self, record):
-        # Get the base formatted message
-        if record.levelname == 'MINIMAL':
-            # For MINIMAL level, just show the message in blue
-            formatted = f"{Colors.BLUE}{record.getMessage()}{Colors.END}"
+        # Color the level name.
+        levelname = record.levelname
+        color = self.LEVEL_COLORS.get(levelname, Colors.END)
+
+        # Format message with timestamp and colored level.
+        timestamp = self.formatTime(record, self.datefmt) if hasattr(self, 'datefmt') else None
+        if timestamp:
+            formatted = f"{Colors.BOLD}{timestamp}{Colors.END} - {color}{Colors.BOLD}{levelname}{Colors.END} - {record.getMessage()}"
         else:
-            # Color the level name
-            levelname = record.levelname
-            color = self.LEVEL_COLORS.get(levelname, Colors.END)
-            
-            # Format message with timestamp and colored level
-            timestamp = self.formatTime(record, self.datefmt) if hasattr(self, 'datefmt') else None
-            if timestamp:
-                formatted = f"{Colors.BOLD}{timestamp}{Colors.END} - {color}{Colors.BOLD}{levelname}{Colors.END} - {record.getMessage()}"
-            else:
-                formatted = f"{color}{Colors.BOLD}{levelname}{Colors.END}: {record.getMessage()}"
+            formatted = f"{color}{Colors.BOLD}{levelname}{Colors.END}: {record.getMessage()}"
         
         # Add exception info if present
         if record.exc_info:
@@ -99,13 +93,13 @@ def configure_logging(verbosity: str) -> None:
         One of: 'silent', 'minimal', 'verbose', 'debug'
         
         - silent: Only errors (ERROR level)
-        - minimal: Essential info only (custom MINIMAL level, 25)
+        - minimal: Essential info only (shown as INFO output)
         - verbose: Detailed steps (INFO level, default)
         - debug: Everything including debug messages (DEBUG level)
     """
     level_map = {
         'silent': logging.ERROR,
-        'minimal': MINIMAL,
+        'minimal': logging.INFO,
         'verbose': logging.INFO,
         'debug': logging.DEBUG
     }
@@ -145,9 +139,10 @@ def configure_logging(verbosity: str) -> None:
 
 
 def log_minimal(logger, message: str) -> None:
-    """Log a message at MINIMAL level.
+    """Log a message at INFO level.
     
-    Use this for essential information that should appear even in minimal mode.
+    Use this for essential information that should appear in both minimal and
+    verbose modes.
     
     Parameters
     ----------
@@ -156,7 +151,7 @@ def log_minimal(logger, message: str) -> None:
     message : str
         Message to log
     """
-    logger.log(MINIMAL, message)
+    logger.info(message)
 
 
 def print_colored_box(title: str, lines: List[str], logger: Optional[logging.Logger] = None, level: int = logging.INFO) -> None:
@@ -855,7 +850,8 @@ def setup_terminal_colors() -> None:
         line: Optional[str] = None
     ) -> str:
         """Format warning messages with color."""
-        return f"{Colors.YELLOW}{filename}:{lineno}: {category.__name__}: {message}{Colors.END}\n"
+        category_name = getattr(category, "__name__", category.__class__.__name__)
+        return f"{Colors.YELLOW}{filename}:{lineno}: {category_name}: {message}{Colors.END}\n"
 
     def exception_handler(
         exc_type: type,
@@ -864,7 +860,7 @@ def setup_terminal_colors() -> None:
     ) -> None:
         """Format exception messages with color."""
         tb_str = "".join(traceback.format_exception(exc_type, exc_value, exc_traceback))
-        print(f"{Colors.RED}{tb_str}{Colors.END}", file=sys.stderr)
+        logger.error("%s", tb_str)
 
     warnings.formatwarning = warning_formatter
     sys.excepthook = exception_handler

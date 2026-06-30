@@ -555,11 +555,14 @@ def prompt_apptainer_build(
                 
         except subprocess.CalledProcessError as e:
             logger.error(f"Failed to push image: {e}")
-            print(f"\n✗ Failed to push image. Error: {e.stderr if hasattr(e, 'stderr') else e}")
+            logger.error(
+                "\n✗ Failed to push image. Error: %s",
+                e.stderr if hasattr(e, 'stderr') else e,
+            )
             response = '3'
         except Exception as e:
             logger.error(f"Error pushing image: {e}")
-            print(f"\n✗ Error: {e}")
+            logger.error("\n✗ Error: %s", e)
             response = '3'
     
     # Generate the build script (needed for options 2 and 3)
@@ -636,12 +639,15 @@ def prompt_apptainer_build(
             
         except subprocess.CalledProcessError as e:
             logger.error(f"Failed to submit build job: {e}")
-            print(f"\n✗ Failed to submit job. Error: {e.stderr if hasattr(e, 'stderr') else e}")
+            logger.error(
+                "\n✗ Failed to submit job. Error: %s",
+                e.stderr if hasattr(e, 'stderr') else e,
+            )
             # Fall through to manual instructions
             response = '3'
         except Exception as e:
             logger.error(f"Error submitting build job: {e}")
-            print(f"\n✗ Error: {e}")
+            logger.error("\n✗ Error: %s", e)
             response = '3'
     
     # Option 3: Manual instructions (or fallback from failed options)
@@ -649,46 +655,46 @@ def prompt_apptainer_build(
     with open(local_script_path, 'w') as f:
         f.write(script_content)
     
-    print("\n" + "="*70)
-    print("📋 MANUAL BUILD INSTRUCTIONS")
-    print("="*70)
-    print(f"\nThe SLURM job script has been saved to:")
-    print(f"  {local_script_path}")
-    print("")
+    logger.info("\n%s", "=" * 70)
+    logger.info("📋 MANUAL BUILD INSTRUCTIONS")
+    logger.info("%s", "=" * 70)
+    logger.info("\nThe SLURM job script has been saved to:")
+    logger.info("  %s", local_script_path)
+    logger.info("")
     
     # If local image exists, show push option in manual instructions
     if local_image_exists:
-        print("Option A - Push local image:")
+        logger.info("Option A - Push local image:")
         scp_opts = f"-i {keyfile}"
         if gateway:
             scp_opts += f" -o ProxyJump={username}@{gateway}"
-        print(f"  scp {scp_opts} {local_image_path} {username}@{hostname}:{remote_path}")
-        print("")
-        print("Option B - Submit build job:")
+        logger.info("  scp %s %s %s@%s:%s", scp_opts, local_image_path, username, hostname, remote_path)
+        logger.info("")
+        logger.info("Option B - Submit build job:")
     else:
-        print("To submit the build job manually:")
+        logger.info("To submit the build job manually:")
     
-    print("")
-    print(f"  1. Copy the script to the HPC:")
+    logger.info("")
+    logger.info("  1. Copy the script to the HPC:")
     
     # Build scp command for display
     scp_opts = f"-i {keyfile}"
     if gateway:
         scp_opts += f" -o ProxyJump={username}@{gateway}"
-    print(f"     scp {scp_opts} {local_script_path} {username}@{hostname}:~/")
-    print("")
-    print(f"  2. SSH to the HPC and submit the job:")
+    logger.info("     scp %s %s %s@%s:~/", scp_opts, local_script_path, username, hostname)
+    logger.info("")
+    logger.info("  2. SSH to the HPC and submit the job:")
     ssh_opts = f"-i {keyfile}"
     if gateway:
         ssh_opts += f" -J {username}@{gateway}"
-    print(f"     ssh {ssh_opts} {username}@{hostname}")
-    print(f"     sbatch ~/build_apptainer_{tool}_{version.replace('.', '_')}.sh")
-    print("")
-    print("Alternatively, build interactively (if you have enough memory):")
-    print(f"     apptainer build {remote_path} {docker_uri}")
-    print("")
-    print("Once the image is built, re-run your original command.")
-    print("="*70 + "\n")
+    logger.info("     ssh %s %s@%s", ssh_opts, username, hostname)
+    logger.info("     sbatch ~/build_apptainer_%s_%s.sh", tool, version.replace('.', '_'))
+    logger.info("")
+    logger.info("Alternatively, build interactively (if you have enough memory):")
+    logger.info("     apptainer build %s %s", remote_path, docker_uri)
+    logger.info("")
+    logger.info("Once the image is built, re-run your original command.")
+    logger.info("%s\n", "=" * 70)
     
     return False
 
@@ -867,16 +873,16 @@ def prompt_upload_data(local_path: str, remote_path: str, username: str, hostnam
         True if upload successful or user declined, False if upload failed
     """
     participant_info = f"[sub-{participant_label}] " if participant_label else ""
-    print(f"\n⚠️  {participant_info}Required data not found on HPC: {remote_path}")
-    print(f"   Local path: {local_path}")
+    logger.warning("\n⚠️  %sRequired data not found on HPC: %s", participant_info, remote_path)
+    logger.warning("   Local path: %s", local_path)
     
     response = input("\nWould you like to upload the data to the HPC? [y/N]: ").strip().lower()
     
     if response != 'y':
-        print("Upload declined. Job submission cancelled.")
+        logger.info("Upload declined. Job submission cancelled.")
         return False
     
-    print(f"\nUploading {local_path} to {username}@{hostname}:{remote_path}...")
+    logger.info("\nUploading %s to %s@%s:%s...", local_path, username, hostname, remote_path)
     
     try:
         # Create remote directory first
@@ -898,12 +904,12 @@ def prompt_upload_data(local_path: str, remote_path: str, username: str, hostnam
         ]
         result = subprocess.run(rsync_cmd, check=True)
         
-        print(f"✓ Successfully uploaded data to {remote_path}")
+        logger.info("✓ Successfully uploaded data to %s", remote_path)
         return True
         
     except subprocess.CalledProcessError as e:
         logger.error(f"Failed to upload data: {e}")
-        print(f"\n✗ Upload failed. Please upload manually or check permissions.")
+        logger.error("\n✗ Upload failed. Please upload manually or check permissions.")
         return False
 
 
@@ -981,8 +987,8 @@ def check_required_data(tool: str, dataset: str, participant_label: str, args: A
             if not prompt_upload_data(str(local_rawdata), rawdata_path, username, hostname, keyfile, gateway, participant_label):
                 return False
         else:
-            print(f"\n✗ [sub-{participant_label}] Rawdata not found locally at {local_rawdata}")
-            print(f"   Cannot proceed without rawdata on HPC")
+            logger.error("\n✗ [sub-%s] Rawdata not found locally at %s", participant_label, local_rawdata)
+            logger.error("   Cannot proceed without rawdata on HPC")
             return False
     else:
         logger.info(f"  [sub-{participant_label}] ✓ Rawdata found on HPC")
@@ -1008,11 +1014,11 @@ def check_required_data(tool: str, dataset: str, participant_label: str, args: A
                     if not prompt_upload_data(str(local_fs), fs_base_path, username, hostname, keyfile, gateway, participant_label):
                         return False
                 else:
-                    print(f"\n✗ [sub-{participant_label}] FreeSurfer outputs not found on HPC: {fs_subject_path}")
-                    print(f"   fMRIPrep now requires pre-computed FreeSurfer outputs by default.")
-                    print(f"   Either:")
-                    print(f"     1. Run FreeSurfer first: ln2t_tools freesurfer --dataset {dataset} --participant-label {participant_label}")
-                    print(f"     2. Use --fmriprep-reconall to allow fMRIPrep to run FreeSurfer reconstruction")
+                    logger.error("\n✗ [sub-%s] FreeSurfer outputs not found on HPC: %s", participant_label, fs_subject_path)
+                    logger.error("   fMRIPrep now requires pre-computed FreeSurfer outputs by default.")
+                    logger.error("   Either:")
+                    logger.error("     1. Run FreeSurfer first: ln2t_tools freesurfer --dataset %s --participant-label %s", dataset, participant_label)
+                    logger.error("     2. Use --fmriprep-reconall to allow fMRIPrep to run FreeSurfer reconstruction")
                     return False
             else:
                 logger.info(f"  [sub-{participant_label}] ✓ FreeSurfer outputs found on HPC")
@@ -1034,8 +1040,8 @@ def check_required_data(tool: str, dataset: str, participant_label: str, args: A
                 if not prompt_upload_data(str(local_fs), fs_base_path, username, hostname, keyfile, gateway, participant_label):
                     return False
             else:
-                print(f"\n✗ [sub-{participant_label}] FreeSurfer outputs not found locally at {local_fs}")
-                print(f"   Cannot use --use-precomputed-fs without FreeSurfer outputs on HPC")
+                logger.error("\n✗ [sub-%s] FreeSurfer outputs not found locally at %s", participant_label, local_fs)
+                logger.error("   Cannot use --use-precomputed-fs without FreeSurfer outputs on HPC")
                 return False
         else:
             logger.info(f"  [sub-{participant_label}] ✓ FreeSurfer outputs found on HPC")
@@ -1056,8 +1062,8 @@ def check_required_data(tool: str, dataset: str, participant_label: str, args: A
                 if not prompt_upload_data(str(local_qsiprep), qsiprep_path, username, hostname, keyfile, gateway, participant_label):
                     return False
             else:
-                print(f"\n✗ [sub-{participant_label}] QSIPrep outputs not found locally at {local_qsiprep}")
-                print(f"   Cannot run QSIRecon without QSIPrep outputs on HPC")
+                logger.error("\n✗ [sub-%s] QSIPrep outputs not found locally at %s", participant_label, local_qsiprep)
+                logger.error("   Cannot run QSIRecon without QSIPrep outputs on HPC")
                 return False
         else:
             logger.info(f"  [sub-{participant_label}] ✓ QSIPrep outputs found on HPC")
@@ -1077,8 +1083,8 @@ def check_required_data(tool: str, dataset: str, participant_label: str, args: A
                 if not prompt_upload_data(str(local_fmriprep), fmriprep_path, username, hostname, keyfile, gateway, participant_label):
                     return False
             else:
-                print(f"\n✗ [sub-{participant_label}] fMRIPrep outputs not found locally at {local_fmriprep}")
-                print(f"   Cannot run CVRmap without fMRIPrep outputs on HPC")
+                logger.error("\n✗ [sub-%s] fMRIPrep outputs not found locally at %s", participant_label, local_fmriprep)
+                logger.error("   Cannot run CVRmap without fMRIPrep outputs on HPC")
                 return False
         else:
             logger.info(f"  [sub-{participant_label}] ✓ fMRIPrep outputs found on HPC")

@@ -938,8 +938,11 @@ def process_freesurfer_subject(
     dataset_rawdata: Path,
     dataset_derivatives: Path,
     apptainer_img: str
-) -> None:
-    """Process a single subject with FreeSurfer."""
+) -> bool:
+    """Process a single subject with FreeSurfer.
+
+    Returns True when the subject was handled without validation errors.
+    """
     t1w_files = layout.get(
         subject=participant_label,
         scope="raw",
@@ -950,7 +953,7 @@ def process_freesurfer_subject(
     
     if not t1w_files:
         logger.warning(f"No T1w images found for participant {participant_label}")
-        return
+        return False
 
     _ = get_flair_list(layout, participant_label)
 
@@ -964,6 +967,8 @@ def process_freesurfer_subject(
             dataset_derivatives=dataset_derivatives,
             apptainer_img=apptainer_img
         )
+
+    return True
 
 def process_single_t1w(
     t1w: str,
@@ -1097,7 +1102,7 @@ def process_fastsurfer_subject(
     dataset_rawdata: Path,
     dataset_derivatives: Path,
     apptainer_img: str
-) -> None:
+) -> bool:
     """Process a single subject with FastSurfer.
     
     FastSurfer is a deep learning-based neuroimaging pipeline for fast
@@ -1113,7 +1118,7 @@ def process_fastsurfer_subject(
     
     if not t1w_files:
         logger.warning(f"No T1w images found for participant {participant_label}")
-        return
+        return False
 
     for t1w in t1w_files:
         entities = layout.parse_file_entities(t1w)
@@ -1192,6 +1197,8 @@ def process_fastsurfer_subject(
         apptainer_cmd = build_apptainer_cmd(tool="fastsurfer", **options)
         launch_and_check(apptainer_cmd, "FastSurfer", participant_label)
 
+    return True
+
 
 def process_fmriprep_subject(
     layout: BIDSLayout,
@@ -1200,7 +1207,7 @@ def process_fmriprep_subject(
     dataset_rawdata: Path,
     dataset_derivatives: Path,
     apptainer_img: str
-) -> None:
+) -> bool:
     """Process a single subject with fMRIPrep.
     
     Handles multi-session datasets intelligently:
@@ -1219,7 +1226,7 @@ def process_fmriprep_subject(
     
     if not t1w_files:
         logger.warning(f"No T1w images found for participant {participant_label}")
-        return
+        return False
 
     # Check for functional data
     func_files = layout.get(
@@ -1232,7 +1239,7 @@ def process_fmriprep_subject(
     
     if not func_files:
         logger.warning(f"No functional data found for participant {participant_label}")
-        return
+        return False
 
     # Check for existing FreeSurfer output with fallback for multi-session datasets
     # This handles the case where session A has anat+func, session B has only func
@@ -1259,7 +1266,7 @@ def process_fmriprep_subject(
 
     if output_participant_dir.exists() and getattr(args, 'skip_existing', False):
         logger.info(f"Output exists, skipping: {output_participant_dir}")
-        return
+        return True
 
     # fMRIPrep now requires pre-computed FreeSurfer outputs by default
     # Users can override with --fmriprep-reconall to allow fMRIPrep to run FreeSurfer
@@ -1281,7 +1288,7 @@ def process_fmriprep_subject(
             f"Either run FreeSurfer first with 'ln2t_tools freesurfer' or use "
             f"'--fmriprep-reconall' to allow fMRIPrep to run FreeSurfer reconstruction."
         )
-        return
+        return False
 
     # Build and launch fMRIPrep command.
     # Tool-specific options (--output-spaces, --nprocs, etc.) are passed via --tool-args.
@@ -1296,7 +1303,7 @@ def process_fmriprep_subject(
             "Detected both --task and a task argument inside --tool-args. "
             "Please provide task selection in only one place."
         )
-        return
+        return False
 
     run_task_labels = task_labels if task_labels else [None]
 
@@ -1325,6 +1332,8 @@ def process_fmriprep_subject(
         )
         launch_and_check(apptainer_cmd, "fMRIPrep", participant_desc)
 
+    return True
+
 def process_mri2print_subject(
     layout: BIDSLayout,
     participant_label: str,
@@ -1332,7 +1341,7 @@ def process_mri2print_subject(
     dataset_rawdata: Path,
     dataset_derivatives: Path,
     apptainer_img: str
-) -> None:
+) -> bool:
     """Process a single subject with mri2print.
     
     mri2print requires FreeSurfer outputs to already exist.
@@ -1353,7 +1362,7 @@ def process_mri2print_subject(
     
     if not anat_files:
         logger.warning(f"No anatomical images found for participant {participant_label}")
-        return
+        return False
     
     entities = layout.parse_file_entities(anat_files[0])
     
@@ -1371,7 +1380,7 @@ def process_mri2print_subject(
             f"FreeSurfer output not found for participant {participant_label}. "
             f"Please run FreeSurfer first before using mri2print."
         )
-        return
+        return False
     
     # Build output directory path
     version = args.version or DEFAULT_MRI2PRINT_VERSION
@@ -1384,7 +1393,7 @@ def process_mri2print_subject(
     
     if output_participant_dir.exists() and getattr(args, 'skip_existing', False):
         logger.info(f"Output exists, skipping: {output_participant_dir}")
-        return
+        return True
     
     # Build and launch mri2print command with FreeSurfer binding
     apptainer_cmd = build_apptainer_cmd(
@@ -1400,6 +1409,8 @@ def process_mri2print_subject(
     )
     launch_and_check(apptainer_cmd, "mri2print", participant_label)
 
+    return True
+
 def process_qsiprep_subject(
     layout: BIDSLayout,
     participant_label: str,
@@ -1407,7 +1418,7 @@ def process_qsiprep_subject(
     dataset_rawdata: Path,
     dataset_derivatives: Path,
     apptainer_img: str
-) -> None:
+) -> bool:
     """Process a single subject with QSIPrep.
     
     Args:
@@ -1434,7 +1445,7 @@ def process_qsiprep_subject(
     
     if not dwi_files:
         logger.warning(f"No DWI data found for participant {participant_label}")
-        return
+        return False
 
     # Build output directory path
     output_subdir = build_bids_subdir(participant_label)
@@ -1445,7 +1456,7 @@ def process_qsiprep_subject(
 
     if output_participant_dir.exists() and getattr(args, 'skip_existing', False):
         logger.info(f"Output exists, skipping: {output_participant_dir}")
-        return
+        return True
 
     # Build and launch QSIPrep command
     # Tool-specific options (--output-resolution, etc.) are passed via --tool-args
@@ -1463,6 +1474,8 @@ def process_qsiprep_subject(
     )
     launch_and_check(apptainer_cmd, "QSIPrep", participant_label)
 
+    return True
+
 def process_qsirecon_subject(
     layout: BIDSLayout,
     participant_label: str,
@@ -1470,7 +1483,7 @@ def process_qsirecon_subject(
     dataset_rawdata: Path,
     dataset_derivatives: Path,
     apptainer_img: str
-) -> None:
+) -> bool:
     """Process a single subject with QSIRecon for DWI reconstruction.
     
     Args:
@@ -1498,7 +1511,7 @@ def process_qsirecon_subject(
             f"Please run QSIPrep first, or specify the correct QSIPrep version with --qsiprep-version.\n"
             f"Expected QSIPrep output directory: {qsiprep_dir}"
         )
-        return
+        return False
     
     # Check if participant exists in QSIPrep output
     participant_qsiprep_dir = qsiprep_dir / f"sub-{participant_label}"
@@ -1507,7 +1520,7 @@ def process_qsirecon_subject(
             f"Participant {participant_label} not found in QSIPrep output at: {qsiprep_dir}\n"
             f"Please run QSIPrep for this participant first."
         )
-        return
+        return False
 
     # Build output directory path
     output_subdir = build_bids_subdir(participant_label)
@@ -1518,7 +1531,7 @@ def process_qsirecon_subject(
 
     if output_participant_dir.exists() and getattr(args, 'skip_existing', False):
         logger.info(f"Output exists, skipping: {output_participant_dir}")
-        return
+        return True
 
     logger.info(f"Using QSIPrep data from: {qsiprep_dir}")
 
@@ -1538,6 +1551,8 @@ def process_qsirecon_subject(
     )
     launch_and_check(apptainer_cmd, "QSIRecon", participant_label)
 
+    return True
+
 def process_meldgraph_subject(
     layout: BIDSLayout,
     participant_label: str,
@@ -1546,7 +1561,7 @@ def process_meldgraph_subject(
     dataset_derivatives: Path,
     dataset_code: Path,
     apptainer_img: str
-) -> None:
+) -> bool:
     """Process a single subject with MELD Graph for lesion detection.
     
     MELD Graph has a specific directory structure and workflow:
@@ -1586,7 +1601,7 @@ def process_meldgraph_subject(
             # HPC submission failed - raise error to stop processing
             raise RuntimeError(f"Failed to submit HPC job for participant {participant_label}")
         
-        return  # Exit early - job is submitted to HPC
+        return True  # Exit early - job is submitted to HPC
     
     meld_version = args.version or DEFAULT_MELDGRAPH_VERSION
     
@@ -1616,7 +1631,7 @@ def process_meldgraph_subject(
             participant_label
         ):
             logger.error(f"Failed to prepare input data for {participant_label}")
-            return
+            return False
     else:
         logger.info("Skipping input symlink creation (using precomputed FreeSurfer)")
         logger.info("MELD will use existing FreeSurfer outputs for feature extraction")
@@ -1645,7 +1660,7 @@ def process_meldgraph_subject(
             fs_subject_dir = fs_derivatives_dir / f"sub-{participant_label}"
             if not fs_subject_dir.exists():
                 logger.error(f"FreeSurfer output not found: {fs_subject_dir}")
-                return
+                return False
             
             # Check for and create completion marker if missing
             scripts_dir = fs_subject_dir / "scripts"
@@ -1688,6 +1703,7 @@ def process_meldgraph_subject(
     
     logger.info(f"MELD Graph processing complete for {participant_label}")
     logger.info(f"Results in: {meld_output_dir / 'predictions_reports' / f'sub-{participant_label}'}")
+    return True
 
 
 def process_meld_harmonization(
@@ -1698,7 +1714,7 @@ def process_meld_harmonization(
     dataset_derivatives: Path,
     dataset_code: Path,
     apptainer_img: str
-) -> None:
+) -> bool:
     """Compute harmonization parameters for MELD Graph.
     
     Harmonization requires:
@@ -1725,7 +1741,7 @@ def process_meld_harmonization(
     
     if not getattr(args, 'harmo_code', None):
         logger.error("--harmo-code is required for harmonization")
-        return
+        return False
     
     meld_version = args.version or DEFAULT_MELDGRAPH_VERSION
     
@@ -1744,7 +1760,7 @@ def process_meld_harmonization(
             f"participants.tsv not found: {participants_tsv}\n"
             f"Please ensure your BIDS dataset has a participants.tsv file."
         )
-        return
+        return False
     
     logger.info("Creating demographics file from participants.tsv...")
     
@@ -1766,14 +1782,14 @@ def process_meld_harmonization(
             "  - sex or Sex or gender (required, M/F or male/female)\n"
             "  - group (optional, defaults to 'patient' if missing)"
         )
-        return
+        return False
     
     logger.info(f"Successfully created demographics file: {demographics_file}")
     
     # Validate demographics file
     if not validate_meld_demographics(demographics_file):
         logger.error("Demographics file validation failed")
-        return
+        return False
     
     # Create configuration files
     create_meld_config_json(meld_config_dir, use_bids=True)
@@ -1815,7 +1831,7 @@ def process_meld_harmonization(
                 f"MELD Graph requires FreeSurfer 7.2.0 or earlier. "
                 f"Requested version: {fs_version}"
             )
-            return
+            return False
         
         # Get FreeSurfer subjects directory
         freesurfer_output_dir = dataset_derivatives / f"freesurfer_{fs_version}"
@@ -1825,7 +1841,7 @@ def process_meld_harmonization(
                 f"FreeSurfer output directory not found: {freesurfer_output_dir}\n"
                 f"Cannot use --use-precomputed-fs without existing FreeSurfer outputs."
             )
-            return
+            return False
         
         # Verify all participants have FreeSurfer outputs
         missing_participants = []
@@ -1856,7 +1872,7 @@ def process_meld_harmonization(
                 f"FreeSurfer outputs not found for participants: {missing_participants}\n"
                 f"Expected location: {freesurfer_output_dir}/sub-<ID>/"
             )
-            return
+            return False
         
         if incomplete_participants:
             logger.error(
@@ -1864,7 +1880,7 @@ def process_meld_harmonization(
                 f"These subjects may not have completed recon-all successfully.\n"
                 f"Please re-run FreeSurfer or exclude these subjects."
             )
-            return
+            return False
         
         fs_subjects_dir = str(freesurfer_output_dir)
         logger.info(f"Using precomputed FreeSurfer outputs from: {fs_subjects_dir}")
@@ -1910,6 +1926,7 @@ def process_meld_harmonization(
     launch_and_check(apptainer_cmd, "MELD Harmonization", f"{len(participant_labels)} subjects")
     
     logger.info(f"Harmonization complete. Parameters saved in: {meld_output_dir / 'preprocessed_surf_data'}")
+    return True
 
 
 def main(args=None) -> None:
@@ -2375,7 +2392,7 @@ def main(args=None) -> None:
                             log_minimal(logger, f"Running {tool} on entire dataset {dataset}")
                             try:
                                 if tool == "bids_validator":
-                                    BidsValidatorTool.process_subject(
+                                    processed = BidsValidatorTool.process_subject(
                                         layout=layout,
                                         participant_label=None,  # No specific participant
                                         args=args,
@@ -2383,6 +2400,9 @@ def main(args=None) -> None:
                                         dataset_derivatives=dataset_derivatives,
                                         apptainer_img=apptainer_img
                                     )
+                                    if processed is False:
+                                        dataset_success = False
+                                        continue
                                 log_minimal(logger, f"✓ Successfully ran {tool} on dataset {dataset}")
                             except Exception as e:
                                 logger.error(f"Error running {tool} on dataset {dataset}: {str(e)}")
@@ -2394,8 +2414,9 @@ def main(args=None) -> None:
                             log_minimal(logger, f"Processing participant {participant_label} with {tool}")
                             
                             try:
+                                processed = None
                                 if tool == "freesurfer":
-                                    process_freesurfer_subject(
+                                    processed = process_freesurfer_subject(
                                         layout=layout,
                                         participant_label=participant_label,
                                         args=args,
@@ -2404,7 +2425,7 @@ def main(args=None) -> None:
                                         apptainer_img=apptainer_img
                                     )
                                 elif tool == "fastsurfer":
-                                    process_fastsurfer_subject(
+                                    processed = process_fastsurfer_subject(
                                         layout=layout,
                                         participant_label=participant_label,
                                         args=args,
@@ -2413,7 +2434,7 @@ def main(args=None) -> None:
                                         apptainer_img=apptainer_img
                                     )
                                 elif tool == "fmriprep":
-                                    process_fmriprep_subject(
+                                    processed = process_fmriprep_subject(
                                         layout=layout,
                                         participant_label=participant_label,
                                         args=args,
@@ -2422,7 +2443,7 @@ def main(args=None) -> None:
                                         apptainer_img=apptainer_img
                                     )
                                 elif tool == "qsiprep":
-                                    process_qsiprep_subject(
+                                    processed = process_qsiprep_subject(
                                         layout=layout,
                                         participant_label=participant_label,
                                         args=args,
@@ -2431,7 +2452,7 @@ def main(args=None) -> None:
                                         apptainer_img=apptainer_img
                                     )
                                 elif tool == "qsirecon":
-                                    process_qsirecon_subject(
+                                    processed = process_qsirecon_subject(
                                         layout=layout,
                                         participant_label=participant_label,
                                         args=args,
@@ -2440,7 +2461,7 @@ def main(args=None) -> None:
                                         apptainer_img=apptainer_img
                                     )
                                 elif tool == "meld_graph":
-                                    process_meldgraph_subject(
+                                    processed = process_meldgraph_subject(
                                         layout=layout,
                                         participant_label=participant_label,
                                         args=args,
@@ -2450,7 +2471,7 @@ def main(args=None) -> None:
                                         apptainer_img=apptainer_img
                                     )
                                 elif tool == "cvrmap":
-                                    CvrMapTool.process_subject(
+                                    processed = CvrMapTool.process_subject(
                                         layout=layout,
                                         participant_label=participant_label,
                                         args=args,
@@ -2459,7 +2480,7 @@ def main(args=None) -> None:
                                         apptainer_img=apptainer_img
                                     )
                                 elif tool == "mri2print":
-                                    process_mri2print_subject(
+                                    processed = process_mri2print_subject(
                                         layout=layout,
                                         participant_label=participant_label,
                                         args=args,
@@ -2489,6 +2510,9 @@ def main(args=None) -> None:
                                             dataset_success = False
                                             continue
                                         mriqc_ran_participant = True
+                                if processed is False:
+                                    dataset_success = False
+                                    continue
                                 if tool != "mriqc" or mriqc_ran_participant:
                                     log_minimal(logger, f"✓ Successfully processed participant {participant_label} with {tool}")
                             except Exception as e:
