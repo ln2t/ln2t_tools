@@ -11,8 +11,10 @@ import getpass
 import re
 import grp
 import stat
+import sys
+import threading
 from pathlib import Path
-from typing import List, Optional, Dict
+from typing import List, Optional, Dict, Iterable
 from warnings import warn
 import subprocess
 
@@ -29,6 +31,122 @@ from ln2t_tools.utils.defaults import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _cleanup_pymp_dirs(base_dirs: Iterable[Path]) -> None:
+    """Best-effort cleanup for leftover Python multiprocessing temp dirs.
+
+    Parameters
+    ----------
+    base_dirs : Iterable[Path]
+        Host directories to scan recursively for directories named ``pymp-*``.
+    """
+    for base_dir in base_dirs:
+        try:
+            if not base_dir.exists():
+                continue
+            for path in base_dir.rglob("pymp-*"):
+                if path.is_dir():
+                    shutil.rmtree(path, ignore_errors=True)
+        except Exception as exc:
+            logger.debug("Skipping pymp cleanup under %s: %s", base_dir, exc)
+
+
+def _cleanup_runtime_dirs(base_dirs: Iterable[Path]) -> None:
+    """Remove hidden runtime temp/work directories after successful runs."""
+    runtime_dir_names = (".container_tmp", ".container_work")
+    for base_dir in base_dirs:
+        for runtime_name in runtime_dir_names:
+            runtime_path = base_dir / runtime_name
+            if runtime_path.exists():
+                try:
+                    shutil.rmtree(runtime_path, ignore_errors=True)
+                except Exception as exc:
+                    logger.debug("Skipping runtime cleanup for %s: %s", runtime_path, exc)
+
+
+def _is_noncritical_pymp_traceback(tb_lines: List[str]) -> bool:
+    """Return True for the known multiprocessing tempdir cleanup traceback."""
+    joined = "\n".join(tb_lines)
+    return (
+        "multiprocessing/util.py" in joined
+        and "_remove_temp_dir" in joined
+        and "Directory not empty" in joined
+        and "/tmp/pymp-" in joined
+    )
+
+
+def _stream_subprocess_output(
+    proc: subprocess.Popen,
+    suppress_noncritical_multiprocessing_traceback: bool,
+) -> List[str]:
+    """Stream process output to terminal, optionally filtering known noise.
+
+    Returns a list of suppressed traceback blocks, which can be restored on
+    non-zero exit status.
+    """
+    suppressed_tracebacks: List[str] = []
+
+    def _stdout_worker() -> None:
+        if proc.stdout is None:
+            return
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+
+    def _stderr_worker() -> None:
+        if proc.stderr is None:
+            return
+
+        traceback_buffer: List[str] = []
+        in_traceback = False
+
+        def _flush_buffer() -> None:
+            for buffered_line in traceback_buffer:
+                sys.stderr.write(buffered_line)
+            sys.stderr.flush()
+
+        for line in proc.stderr:
+            if not suppress_noncritical_multiprocessing_traceback:
+                sys.stderr.write(line)
+                sys.stderr.flush()
+                continue
+
+            if not in_traceback:
+                if line.startswith("Traceback (most recent call last):"):
+                    in_traceback = True
+                    traceback_buffer = [line]
+                else:
+                    sys.stderr.write(line)
+                    sys.stderr.flush()
+                continue
+
+            traceback_buffer.append(line)
+
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*(Error|Exception): ", line):
+                in_traceback = False
+                if _is_noncritical_pymp_traceback(traceback_buffer):
+                    suppressed_tracebacks.append("".join(traceback_buffer))
+                else:
+                    _flush_buffer()
+                traceback_buffer = []
+
+        if traceback_buffer:
+            if _is_noncritical_pymp_traceback(traceback_buffer):
+                suppressed_tracebacks.append("".join(traceback_buffer))
+            else:
+                for buffered_line in traceback_buffer:
+                    sys.stderr.write(buffered_line)
+                sys.stderr.flush()
+
+    stdout_thread = threading.Thread(target=_stdout_worker, daemon=True)
+    stderr_thread = threading.Thread(target=_stderr_worker, daemon=True)
+    stdout_thread.start()
+    stderr_thread.start()
+    stdout_thread.join()
+    stderr_thread.join()
+
+    return suppressed_tracebacks
 
 class InstanceManager:
     """Manages parallel instances of ln2t_tools to prevent resource overload."""
@@ -742,23 +860,26 @@ def build_apptainer_cmd(tool: str, **options) -> str:
         if "fs_license" not in options:
             raise ValueError("FreeSurfer license file path is required")
         
-        # QSIPrep requires work directory and clean environment
-        workdir = os.environ.get('HOME', '/tmp')
+        derivatives_dir = Path(options['derivatives'])
+        container_tmp = derivatives_dir / ".container_tmp"
+        container_work = derivatives_dir / ".container_work"
+        container_tmp.mkdir(parents=True, exist_ok=True)
+        container_work.mkdir(parents=True, exist_ok=True)
         
         cmd = (
             f"apptainer run --cleanenv --containall --writable-tmpfs "
             f"-B {options['fs_license']}:/opt/freesurfer/license.txt "
             f"-B {options['rawdata']}:/data:ro "
             f"-B {options['derivatives']}:/out "
-            f"-B {workdir}:/tmp/work "
-            f"-B {options['derivatives']}:/tmp:rw "
+            f"-B {container_work}:/work "
+            f"-B {container_tmp}:/tmp:rw "
             f"--env TMPDIR=/tmp "
             f"{options['apptainer_img']} " 
             f"/data /out participant "
             f"--participant-label {options['participant_label']} "
             f"--fs-license-file /opt/freesurfer/license.txt "
             f"--skip-bids-validation "
-            f"--work-dir /tmp/work/work"
+            f"--work-dir /work"
         )
         if tool_args:
             cmd += f" {tool_args}"
@@ -784,10 +905,11 @@ def build_apptainer_cmd(tool: str, **options) -> str:
         if qsiprep_path.parent.name.endswith('-derivatives'):
             dataset_name = qsiprep_path.parent.name.replace('-derivatives', '')
         
-        # Create QSIRecon work directory on the host to avoid filling output directory
-        workdir = os.environ.get('HOME', '/tmp')
-        qsirecon_workdir = Path(workdir) / '.qsirecon_work'
+        derivatives_dir = Path(options['derivatives'])
+        qsirecon_workdir = derivatives_dir / '.container_work'
+        qsirecon_tmpdir = derivatives_dir / '.container_tmp'
         qsirecon_workdir.mkdir(parents=True, exist_ok=True)
+        qsirecon_tmpdir.mkdir(parents=True, exist_ok=True)
         
         # Build bindings list
         bindings = [
@@ -804,7 +926,7 @@ def build_apptainer_cmd(tool: str, **options) -> str:
         
         cmd = (
             f"apptainer run --containall --writable-tmpfs "
-            f"-B {options['derivatives']}:/tmp:rw "
+            f"-B {qsirecon_tmpdir}:/tmp:rw "
             f"--env TMPDIR=/tmp "
             + " ".join(bindings) + " "
             f"{options['apptainer_img']} "
@@ -993,11 +1115,21 @@ def build_apptainer_cmd(tool: str, **options) -> str:
         raise ValueError(f"Unsupported tool: {tool}")
 
 
-def launch_apptainer(apptainer_cmd: str) -> int:
+def launch_apptainer(
+    apptainer_cmd: str,
+    cleanup_success_dirs: Optional[Iterable[Path]] = None,
+    suppress_noncritical_multiprocessing_traceback: bool = False,
+) -> int:
     """Launch Apptainer command and return exit code.
     
     Args:
         apptainer_cmd: The Apptainer command to execute
+        cleanup_success_dirs: Optional host directories to cleanup after a
+            successful run. Cleanup removes ``pymp-*`` directories and hidden
+            runtime temp/work folders created by this wrapper.
+        suppress_noncritical_multiprocessing_traceback: Hide the known
+            multiprocessing finalizer traceback for ``/tmp/pymp-*`` cleanup.
+            Suppressed tracebacks are restored when the process exits non-zero.
         
     Returns:
         Exit code (0 = success, non-zero = error)
@@ -1009,9 +1141,37 @@ def launch_apptainer(apptainer_cmd: str) -> int:
     logger.info("=" * 80)
     
     try:
-        # Run with shell=True to preserve full command string semantics
-        completed = subprocess.run(apptainer_cmd, shell=True)
-        return completed.returncode
+        # Use Popen for streamed output and optional stderr filtering.
+        proc = subprocess.Popen(
+            apptainer_cmd,
+            shell=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        suppressed_tracebacks = _stream_subprocess_output(
+            proc,
+            suppress_noncritical_multiprocessing_traceback,
+        )
+        exit_code = proc.wait()
+
+        if exit_code != 0 and suppressed_tracebacks:
+            for tb in suppressed_tracebacks:
+                sys.stderr.write(tb)
+            sys.stderr.flush()
+
+        if exit_code == 0 and suppressed_tracebacks:
+            logger.info(
+                "Suppressed %d non-critical multiprocessing tmpdir traceback(s)",
+                len(suppressed_tracebacks),
+            )
+
+        if exit_code == 0 and cleanup_success_dirs:
+            cleanup_dirs = [Path(p) for p in cleanup_success_dirs]
+            _cleanup_pymp_dirs(cleanup_dirs)
+            _cleanup_runtime_dirs(cleanup_dirs)
+        return exit_code
     except KeyboardInterrupt:
         logger.error("Apptainer run interrupted by user (KeyboardInterrupt)")
         # Use 130 to indicate termination by SIGINT

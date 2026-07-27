@@ -1379,10 +1379,11 @@ apptainer run \\
         from ln2t_tools.utils.defaults import DEFAULT_QSIPREP_VERSION
         
         version = getattr(args, 'version', '1.1.1')
+        qsiprep_version = getattr(args, 'qsiprep_version', None) or DEFAULT_QSIPREP_VERSION
         fs_license = getattr(args, 'hpc_fs_license', None) or '$HOME/licenses/license.txt'
         apptainer_img = f"{hpc_apptainer_dir}/pennlinc.qsirecon.{version}.sif"
         output_dir = f"$HPC_DERIVATIVES/$DATASET-derivatives/qsirecon_{version}"
-        qsiprep_dir = f"$HPC_DERIVATIVES/$DATASET-derivatives/qsiprep_{DEFAULT_QSIPREP_VERSION}"
+        qsiprep_dir = f"$HPC_DERIVATIVES/$DATASET-derivatives/qsiprep_{qsiprep_version}"
         code_dir = f"$GLOBALSCRATCH/code/$DATASET-code"
         
         script += f"""

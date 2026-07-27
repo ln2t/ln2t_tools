@@ -912,18 +912,32 @@ def setup_directories(args) -> tuple[Path, Path, Path]:
     return dataset_rawdata, dataset_derivatives, output_dir
 
 
-def launch_and_check(apptainer_cmd: str, tool_name: str, participant_label: str) -> None:
+def launch_and_check(
+    apptainer_cmd: str,
+    tool_name: str,
+    participant_label: str,
+    cleanup_success_dirs: Optional[list[Path]] = None,
+    suppress_noncritical_multiprocessing_traceback: bool = False,
+) -> None:
     """Launch Apptainer command and check for errors.
     
     Args:
         apptainer_cmd: Command to execute
         tool_name: Name of the tool for error messages
         participant_label: Subject ID for error messages
+        cleanup_success_dirs: Optional directories to clean only after
+            successful completion
+        suppress_noncritical_multiprocessing_traceback: Whether to suppress
+            known non-critical multiprocessing tmpdir traceback noise
         
     Raises:
         RuntimeError: If the command fails
     """
-    exit_code = launch_apptainer(apptainer_cmd=apptainer_cmd)
+    exit_code = launch_apptainer(
+        apptainer_cmd=apptainer_cmd,
+        cleanup_success_dirs=cleanup_success_dirs,
+        suppress_noncritical_multiprocessing_traceback=suppress_noncritical_multiprocessing_traceback,
+    )
 
     if exit_code != 0:
         error_msg = f"{tool_name} failed for participant {participant_label} with exit code {exit_code}"
@@ -1472,7 +1486,13 @@ def process_qsiprep_subject(
         apptainer_img=apptainer_img,
         tool_args=getattr(args, 'tool_args', '')
     )
-    launch_and_check(apptainer_cmd, "QSIPrep", participant_label)
+    launch_and_check(
+        apptainer_cmd,
+        "QSIPrep",
+        participant_label,
+        cleanup_success_dirs=[output_dir],
+        suppress_noncritical_multiprocessing_traceback=True,
+    )
 
     return True
 
@@ -1549,7 +1569,13 @@ def process_qsirecon_subject(
         apptainer_img=apptainer_img,
         tool_args=getattr(args, 'tool_args', '')
     )
-    launch_and_check(apptainer_cmd, "QSIRecon", participant_label)
+    launch_and_check(
+        apptainer_cmd,
+        "QSIRecon",
+        participant_label,
+        cleanup_success_dirs=[output_dir],
+        suppress_noncritical_multiprocessing_traceback=True,
+    )
 
     return True
 

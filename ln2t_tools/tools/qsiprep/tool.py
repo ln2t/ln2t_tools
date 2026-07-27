@@ -288,7 +288,21 @@ Typical runtime: 4-8 hours per subject
         # Launch
         try:
             cmd_str = cmd[0] if isinstance(cmd, list) and len(cmd) == 1 else ' '.join(cmd)
-            launch_apptainer(cmd_str)
+            version = args.version or cls.default_version
+            output_label = args.output_label or f"qsiprep_{version}"
+            cleanup_base_dir = dataset_derivatives / output_label
+            exit_code = launch_apptainer(
+                cmd_str,
+                cleanup_success_dirs=[cleanup_base_dir],
+                suppress_noncritical_multiprocessing_traceback=True,
+            )
+            if exit_code != 0:
+                logger.error(
+                    "QSIPrep failed for %s with exit code %s",
+                    participant_label,
+                    exit_code,
+                )
+                return False
             return True
         except Exception as e:
             logger.error(f"Error processing {participant_label} with QSIPrep: {e}")
