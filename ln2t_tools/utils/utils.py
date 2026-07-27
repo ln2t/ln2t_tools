@@ -495,15 +495,17 @@ def list_available_datasets() -> None:
 
 def list_missing_subjects(
     rawdata_dir: Path,
-    output_dir: Path
+    output_dir: Path,
+    layout: Optional[BIDSLayout] = None
 ) -> None:
     """List subjects present in rawdata but missing from output.
     
     Args:
         rawdata_dir: Path to BIDS rawdata directory
         output_dir: Path to derivatives output directory
+        layout: Optional pre-built BIDSLayout to reuse
     """
-    raw_layout = BIDSLayout(rawdata_dir)
+    raw_layout = layout or BIDSLayout(rawdata_dir)
     raw_subjects = set(raw_layout.get_subjects())
     
     processed_subjects = {
@@ -555,18 +557,18 @@ def check_participants_exist(layout, participant_list):
     return true_participant_list
 
 
-def get_t1w_list(layout, participant_label):
+def get_t1w_list(layout, participant_label, scope: str = "raw"):
     t1w_list = layout.get(subject=participant_label,
-                          scope="raw",
+                          scope=scope,
                           suffix="T1w",
                           return_type="filename",
                           extension=".nii.gz")
 
     return t1w_list
 
-def get_flair_list(layout, participant_label):
+def get_flair_list(layout, participant_label, scope: str = "raw"):
     flair_list = layout.get(subject=participant_label,
-                          scope="raw",
+                          scope=scope,
                           suffix="FLAIR",
                           return_type="filename",
                           extension=".nii.gz")
@@ -1182,7 +1184,8 @@ def get_additional_contrasts(
     layout: BIDSLayout,
     participant_label: str,
     session: Optional[str] = None,
-    run: Optional[str] = None
+    run: Optional[str] = None,
+    scope: str = "raw"
 ) -> Dict[str, Optional[str]]:
     """Get T2w and FLAIR images for a subject if they exist.
     
@@ -1197,7 +1200,7 @@ def get_additional_contrasts(
     """
     filters = {
         'subject': participant_label,
-        'scope': 'raw',
+        'scope': scope,
         'extension': '.nii.gz',
         'session': session,
         'run': run

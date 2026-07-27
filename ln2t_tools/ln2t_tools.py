@@ -108,7 +108,8 @@ def get_additional_contrasts(
     layout: BIDSLayout,
     participant_label: str,
     session: Optional[str] = None,
-    run: Optional[str] = None
+    run: Optional[str] = None,
+    scope: str = 'raw'
 ) -> Dict[str, Optional[str]]:
     """Get T2w and FLAIR images for a subject if they exist.
     
@@ -123,7 +124,7 @@ def get_additional_contrasts(
     """
     filters = {
         'subject': participant_label,
-        'scope': 'raw',
+        'scope': scope,
         'extension': '.nii.gz',
         'session': session,
         'run': run
@@ -139,6 +140,24 @@ def get_additional_contrasts(
         't2w': t2w[0] if t2w else None,
         'flair': flair[0] if flair else None
     }
+
+
+def get_freesurfer_input_layout(
+    dataset: str,
+    args,
+    dataset_derivatives: Optional[Path] = None,
+) -> tuple[Path, BIDSLayout, str]:
+    """Return the input root, layout, and query scope for FreeSurfer."""
+    derivatives_label = getattr(args, 'rawdata_from_derivatives_label', None)
+    if derivatives_label:
+        derivatives_base = dataset_derivatives or (Path(DEFAULT_DERIVATIVES) / f"{dataset}-derivatives")
+        input_root = derivatives_base / derivatives_label
+        if not input_root.exists():
+            raise FileNotFoundError(f"Derivative input dataset not found: {input_root}")
+        return input_root, BIDSLayout(input_root, validate=False, is_derivative=True), 'derivatives'
+
+    input_root = Path(DEFAULT_RAWDATA) / f"{dataset}-rawdata"
+    return input_root, BIDSLayout(input_root), 'raw'
 
 
 def handle_hpc_status(args):
@@ -879,14 +898,22 @@ def setup_directories(args) -> tuple[Path, Path, Path]:
     Raises:
         FileNotFoundError: If dataset directory doesn't exist
     """
-    dataset_rawdata = Path(DEFAULT_RAWDATA) / f"{args.dataset}-rawdata"
-    if not dataset_rawdata.exists():
-        available = get_available_datasets(DEFAULT_RAWDATA)
-        datasets_str = "\n  - ".join(available) if available else "No datasets found"
-        raise FileNotFoundError(
-            f"Dataset '{args.dataset}' not found in {DEFAULT_RAWDATA}\n"
-            f"Available datasets:\n  - {datasets_str}"
-        )
+    rawdata_from_derivatives_label = getattr(args, 'rawdata_from_derivatives_label', None)
+    if args.tool == 'freesurfer' and rawdata_from_derivatives_label:
+        dataset_rawdata = Path(DEFAULT_DERIVATIVES) / f"{args.dataset}-derivatives" / rawdata_from_derivatives_label
+        if not dataset_rawdata.exists():
+            raise FileNotFoundError(
+                f"Derivative input dataset not found: {dataset_rawdata}"
+            )
+    else:
+        dataset_rawdata = Path(DEFAULT_RAWDATA) / f"{args.dataset}-rawdata"
+        if not dataset_rawdata.exists():
+            available = get_available_datasets(DEFAULT_RAWDATA)
+            datasets_str = "\n  - ".join(available) if available else "No datasets found"
+            raise FileNotFoundError(
+                f"Dataset '{args.dataset}' not found in {DEFAULT_RAWDATA}\n"
+                f"Available datasets:\n  - {datasets_str}"
+            )
     
     # Resolve symlinks to get actual filesystem paths for Apptainer bindings
     dataset_rawdata = dataset_rawdata.resolve()
@@ -957,9 +984,10 @@ def process_freesurfer_subject(
 
     Returns True when the subject was handled without validation errors.
     """
+    input_scope = 'derivatives' if getattr(args, 'rawdata_from_derivatives_label', None) else 'raw'
     t1w_files = layout.get(
         subject=participant_label,
-        scope="raw",
+        scope=input_scope,
         suffix="T1w",
         extension=".nii.gz",
         return_type="filename"
@@ -969,7 +997,7 @@ def process_freesurfer_subject(
         logger.warning(f"No T1w images found for participant {participant_label}")
         return False
 
-    _ = get_flair_list(layout, participant_label)
+    _ = get_flair_list(layout, participant_label, scope=input_scope)
 
     for t1w in t1w_files:
         process_single_t1w(
@@ -994,6 +1022,7 @@ def process_single_t1w(
     apptainer_img: str
 ) -> None:
     """Process a single T1w image with FreeSurfer."""
+    input_scope = 'derivatives' if getattr(args, 'rawdata_from_derivatives_label', None) else 'raw'
     entities = layout.parse_file_entities(t1w)
     output_subdir = build_bids_subdir(
         participant_label, 
@@ -1015,7 +1044,8 @@ def process_single_t1w(
         layout,
         participant_label,
         entities.get('session'),
-        entities.get('run')
+        entities.get('run'),
+        scope=input_scope
     )
 
     # Build FreeSurfer command options for additional contrasts
@@ -2039,9 +2069,13 @@ def main(args=None) -> None:
             
             # Get participants for this dataset
             try:
-                dataset_rawdata = Path(DEFAULT_RAWDATA) / f"{dataset}-rawdata"
-                if dataset_rawdata.exists():
-                    layout = BIDSLayout(dataset_rawdata)
+                if args.tool == 'freesurfer' and getattr(args, 'rawdata_from_derivatives_label', None):
+                    layout_root, layout, _ = get_freesurfer_input_layout(dataset, args)
+                else:
+                    layout_root = Path(DEFAULT_RAWDATA) / f"{dataset}-rawdata"
+                    layout = BIDSLayout(layout_root) if layout_root.exists() else None
+
+                if layout is not None:
                     participant_list = args.participant_label if args.participant_label else []
                     participant_list = check_participants_exist(layout, participant_list)
                     all_participants.update([f"sub-{p}" for p in participant_list])
@@ -2255,10 +2289,24 @@ def main(args=None) -> None:
                     first_tool = list(tools_to_run.keys())[0] if tools_to_run else 'freesurfer'
                     version = tools_to_run.get(first_tool, DEFAULT_FS_VERSION)
                     output_dir = dataset_derivatives / f"{first_tool}_{version}"
-                    list_missing_subjects(dataset_rawdata, output_dir)
+                    missing_layout = None
+                    if first_tool == 'freesurfer' and getattr(args, 'rawdata_from_derivatives_label', None):
+                        _, missing_layout, _ = get_freesurfer_input_layout(
+                            dataset,
+                            args,
+                            dataset_derivatives=dataset_derivatives,
+                        )
+                    list_missing_subjects(dataset_rawdata, output_dir, layout=missing_layout)
                     continue
 
-                layout = BIDSLayout(dataset_rawdata)
+                if args.tool == 'freesurfer' and getattr(args, 'rawdata_from_derivatives_label', None):
+                    input_root, layout, _ = get_freesurfer_input_layout(
+                        dataset,
+                        args,
+                        dataset_derivatives=dataset_derivatives,
+                    )
+                else:
+                    input_root, layout = dataset_rawdata, BIDSLayout(dataset_rawdata)
                 
                 # Get participants to process (use getattr for tools that don't have participant_label)
                 participant_label_arg = getattr(args, 'participant_label', None)
@@ -2446,7 +2494,7 @@ def main(args=None) -> None:
                                         layout=layout,
                                         participant_label=participant_label,
                                         args=args,
-                                        dataset_rawdata=dataset_rawdata,
+                                        dataset_rawdata=input_root,
                                         dataset_derivatives=dataset_derivatives,
                                         apptainer_img=apptainer_img
                                     )
