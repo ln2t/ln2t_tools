@@ -51,6 +51,10 @@ Typical runtime: 6-12 hours per subject
 """
     default_version = DEFAULT_FS_VERSION
     requires_gpu = False
+
+    @staticmethod
+    def _input_scope(args: argparse.Namespace) -> str:
+        return "derivatives" if getattr(args, 'rawdata_from_derivatives_label', None) else "raw"
     
     @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
@@ -62,6 +66,10 @@ Typical runtime: 6-12 hours per subject
         Example usage with --tool-args:
             ln2t_tools freesurfer --dataset MYDATA --participant-label 001 \\
                 --tool-args "-autorecon1"
+
+        FreeSurfer can also read anatomical inputs from a derivative dataset:
+            ln2t_tools freesurfer --dataset MYDATA \
+                --rawdata-from-derivatives-label preproc
                 
         Common FreeSurfer options (pass via --tool-args):
             -autorecon1     : Motion correction, normalization, skull stripping only
@@ -69,7 +77,11 @@ Typical runtime: 6-12 hours per subject
             -FLAIR <file>   : Use FLAIR for pial surface (auto-detected if available)
             -parallel       : Run hemispheres in parallel
         """
-        pass  # Tool-specific args now passed via --tool-args
+        parser.add_argument(
+            "--rawdata-from-derivatives-label",
+            type=str,
+            help="Read FreeSurfer inputs from dataset-derivatives/STRING/ instead of dataset-rawdata/."
+        )
     
     @classmethod
     def validate_args(cls, args: argparse.Namespace) -> bool:
@@ -111,9 +123,10 @@ Typical runtime: 6-12 hours per subject
         bool
             True if T1w image is found
         """
+        input_scope = cls._input_scope(args)
         t1w_files = layout.get(
             subject=participant_label,
-            scope="raw",
+            scope=input_scope,
             suffix="T1w",
             extension=".nii.gz",
             return_type="filename"
@@ -205,12 +218,13 @@ Typical runtime: 6-12 hours per subject
         t1w = kwargs.get('t1w')
         session = kwargs.get('session')
         run = kwargs.get('run')
+        input_scope = cls._input_scope(args)
         
         # If no specific T1w provided, get the first one
         if not t1w:
             t1w_files = layout.get(
                 subject=participant_label,
-                scope="raw",
+            scope=input_scope,
                 suffix="T1w",
                 extension=".nii.gz",
                 return_type="filename"
@@ -223,7 +237,7 @@ Typical runtime: 6-12 hours per subject
         
         # Get additional contrasts (T2w/FLAIR for pial surface improvement)
         additional_contrasts = cls._get_additional_contrasts(
-            layout, participant_label, session, run
+            layout, participant_label, session, run, scope=input_scope
         )
         
         # Build FreeSurfer options for additional contrasts (T2w/FLAIR)
@@ -304,7 +318,7 @@ Typical runtime: 6-12 hours per subject
         # Get all T1w files
         t1w_files = layout.get(
             subject=participant_label,
-            scope="raw",
+            scope=cls._input_scope(args),
             suffix="T1w",
             extension=".nii.gz",
             return_type="filename"
@@ -376,7 +390,8 @@ Typical runtime: 6-12 hours per subject
         layout: BIDSLayout,
         participant_label: str,
         session: Optional[str],
-        run: Optional[str]
+        run: Optional[str],
+        scope: str = "raw"
     ) -> dict:
         """Get T2w and FLAIR images if available."""
         contrasts = {'t2w': None, 'flair': None}
@@ -384,7 +399,7 @@ Typical runtime: 6-12 hours per subject
         # Build query filters
         filters = {
             'subject': participant_label,
-            'scope': 'raw',
+            'scope': scope,
             'extension': '.nii.gz',
             'return_type': 'filename'
         }
