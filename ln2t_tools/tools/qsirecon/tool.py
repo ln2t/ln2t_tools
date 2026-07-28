@@ -25,18 +25,18 @@ class QSIReconTool(BaseTool):
     DWI data (from QSIPrep). It supports various reconstruction pipelines
     including MRtrix3-based multi-shell multi-tissue CSD and ACT.
     
-    IMPORTANT: QSIRecon requires QSIPrep v1.1.1 preprocessed data as input.
-    This is a hard requirement and cannot be changed.
+    By default, QSIRecon uses QSIPrep v1.1.1 preprocessed data as input.
+    Use --qsiprep-version to select a different QSIPrep derivatives version.
     """
     
     name = "qsirecon"
     help_text = "QSIRecon diffusion MRI reconstruction"
-    required_qsiprep_version = DEFAULT_QSIPREP_VERSION  # QSIRecon requires this specific version
+    required_qsiprep_version = DEFAULT_QSIPREP_VERSION
     description = """
 QSIRecon Diffusion MRI Reconstruction
 
-QSIRecon performs reconstruction and tractography from QSIPrep v1.1.1 outputs.
-QSIRecon requires QSIPrep v1.1.1 - other versions are not supported.
+QSIRecon performs reconstruction and tractography from QSIPrep outputs.
+By default it reads from qsiprep_1.1.1; use --qsiprep-version to select another version.
 
 Available reconstruction specifications include:
 
@@ -53,8 +53,8 @@ Key outputs:
 
 Typical runtime: 2-4 hours per subject
 
-REQUIREMENT: QSIRecon requires QSIPrep v1.1.1 preprocessed data as input.
-Please ensure QSIPrep has been run with version 1.1.1 before running QSIRecon.
+REQUIREMENT: QSIRecon requires QSIPrep preprocessed data as input.
+Please ensure QSIPrep has been run before running QSIRecon.
 """
     default_version = DEFAULT_QSIRECON_VERSION
     requires_gpu = False
@@ -64,7 +64,6 @@ Please ensure QSIPrep has been run with version 1.1.1 before running QSIRecon.
         """Add QSIRecon-specific CLI arguments.
         
         Tool-specific options should be passed via --tool-args.
-        This method is kept for backward compatibility but adds no arguments.
         
         Example usage with --tool-args:
             ln2t_tools qsirecon --dataset MYDATA --participant-label 001 \\
@@ -75,10 +74,19 @@ Please ensure QSIPrep has been run with version 1.1.1 before running QSIRecon.
             --nprocs <n>          : Number of processes
             --omp-nthreads <n>    : Number of OpenMP threads
             
-        NOTE: QSIRecon requires QSIPrep preprocessed data. Use --output-label
-        to point to the correct QSIPrep version if needed.
+        NOTE: QSIRecon requires QSIPrep preprocessed data. Use --qsiprep-version
+        to select which qsiprep_<version> derivatives folder is used as input.
         """
-        pass  # Tool-specific args now passed via --tool-args
+        parser.add_argument(
+            "--qsiprep-version",
+            type=str,
+            default=DEFAULT_QSIPREP_VERSION,
+            help=(
+                "QSIPrep version to use as QSIRecon input (reads from "
+                "derivatives/qsiprep_<version>). "
+                f"Default: {DEFAULT_QSIPREP_VERSION}"
+            ),
+        )
     
     @classmethod
     def validate_args(cls, args: argparse.Namespace) -> bool:
@@ -126,14 +134,14 @@ Please ensure QSIPrep has been run with version 1.1.1 before running QSIRecon.
             logger.error("dataset_derivatives is required for QSIRecon requirement check")
             return False
         
-        # QSIRecon requires QSIPrep v1.1.1 - this is a hard requirement
-        qsiprep_dir = dataset_derivatives / f"qsiprep_{cls.required_qsiprep_version}"
+        qsiprep_version = getattr(args, 'qsiprep_version', None) or cls.required_qsiprep_version
+        qsiprep_dir = dataset_derivatives / f"qsiprep_{qsiprep_version}"
         
         if not qsiprep_dir.exists():
             logger.warning(
                 f"QSIPrep output not found at default location: {qsiprep_dir}\n"
                 f"QSIRecon requires QSIPrep preprocessed data as input.\n"
-                f"If using a different QSIPrep version, specify via --tool-args.\n"
+                f"If using a different QSIPrep version, specify via --qsiprep-version.\n"
                 f"Expected QSIPrep output directory: {qsiprep_dir}"
             )
             # Return True anyway - container will perform full validation
@@ -221,8 +229,7 @@ Please ensure QSIPrep has been run with version 1.1.1 before running QSIRecon.
         """
         from ln2t_tools.utils.utils import build_apptainer_cmd
         
-        # QSIRecon requires QSIPrep v1.1.1 - this is a hard requirement
-        qsiprep_version = cls.required_qsiprep_version
+        qsiprep_version = getattr(args, 'qsiprep_version', None) or cls.required_qsiprep_version
         qsiprep_dir = dataset_derivatives / f"qsiprep_{qsiprep_version}"
         
         version = args.version or cls.default_version
