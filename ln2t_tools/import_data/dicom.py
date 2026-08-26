@@ -9,6 +9,11 @@ import tarfile
 import hashlib
 import os
 
+from ln2t_tools.import_data.discovery import (
+    discover_participants_from_source_dir,
+    discover_source_candidates,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -38,36 +43,11 @@ def discover_participants_from_dicom_dir(
     List[str]
         List of participant labels (without dataset initials or 'sub-' prefix)
     """
-    participants = set()
-    
-    # Pattern: {ds_initials}* (e.g., CB001, CB002, HP042SES1)
-    # Look for both directories and .tar.gz archives (or only directories if only_uncompressed=True)
-    
-    for item in dicom_dir.iterdir():
-        name = item.name
-        is_archive = name.endswith('.tar.gz')
-        
-        # Skip archives if only_uncompressed is True
-        if is_archive and only_uncompressed:
-            continue
-        
-        # Remove .tar.gz extension if present
-        if is_archive:
-            name = name[:-7]  # Remove '.tar.gz'
-        
-        # Check if it starts with the dataset initials
-        if name.startswith(ds_initials):
-            # Extract participant ID by removing the initials
-            participant_part = name[len(ds_initials):]
-            
-            # Handle session suffix (e.g., "042SES1" -> "042")
-            if 'SES' in participant_part.upper():
-                participant_part = participant_part.upper().split('SES')[0]
-            
-            if participant_part:
-                participants.add(participant_part)
-    
-    result = sorted(list(participants))
+    result = discover_participants_from_source_dir(
+        dicom_dir,
+        ds_initials=ds_initials,
+        only_uncompressed=only_uncompressed,
+    )
     logger.info(f"Discovered {len(result)} participants from {dicom_dir}: {result}")
     return result
 
@@ -347,28 +327,6 @@ def import_dicom(
             logger.error(f"No participants found in {dicom_dir} matching pattern {ds_initials}*")
             return (False, [])
     
-    # Filter out existing participants unless overwrite is enabled
-    if not overwrite:
-        new_participants = []
-        for participant in participant_labels:
-            participant_id = participant.replace('sub-', '')
-            # Check if anatomical (anat) data already exists for this participant
-            if session:
-                anat_dir = rawdata_dir / f"sub-{participant_id}" / f"ses-{session}" / "anat"
-            else:
-                anat_dir = rawdata_dir / f"sub-{participant_id}" / "anat"
-            
-            if anat_dir.exists():
-                logger.info(f"Participant {participant_id} already has DICOM data, skipping (use --overwrite to re-process)")
-            else:
-                new_participants.append(participant)
-        
-        if not new_participants:
-            logger.info("All participants already have DICOM data. Skipping DICOM import.")
-            return True
-        
-        participant_labels = new_participants
-    
     # Setup virtual environment
     if venv_path is None:
         venv_path = Path("/opt/ln2t/venv/ln2t_tools")
@@ -391,72 +349,173 @@ def import_dicom(
     
     for participant in participant_labels:
         participant_id = participant.replace('sub-', '')  # Remove prefix if present
-        
-        # Determine source directory name using strict pattern
-        # Use strict naming convention: AB042 or AB042SES4
-        if session:
-            source_name = f"{ds_initials}{participant_id}SES{session}"
-        else:
-            source_name = f"{ds_initials}{participant_id}"
-        
-        # Try to get source path (extract from archive if needed)
-        source_path, was_extracted = extract_archive_if_needed(dicom_dir, source_name, only_uncompressed=only_uncompressed)
-        
-        if source_path is None:
-            if only_uncompressed:
-                logger.error(f"Source DICOM not found: {source_name} (checked directory only, --only-uncompressed is active)")
-            else:
-                logger.error(f"Source DICOM not found: {source_name} (checked directory and .tar.gz archive)")
-            logger.error(f"Expected naming convention: {ds_initials}{participant_id}" + 
-                       (f"SES{session}" if session else ""))
+
+        candidates = discover_source_candidates(
+            dicom_dir,
+            participant_id=participant_id,
+            ds_initials=ds_initials,
+            requested_session=session,
+            only_uncompressed=only_uncompressed,
+        )
+
+        if not candidates:
+            logger.error(
+                f"Source DICOM not found for participant {participant_id} "
+                f"(session filter: {session or 'auto'})"
+            )
             failed_participants.append(participant_id)
             continue
-        
-        if was_extracted:
-            extracted_archives.append((source_path, dicom_dir / f"{source_name}.tar.gz"))
-        
-        # Run dcm2bids
-        logger.info(f"Running dcm2bids for {participant_id}...")
-        
-        # Build dcm2bids command
-        cmd = f"{venv_cmd}dcm2bids -o {rawdata_dir} -p {participant_id}"
-        if session:
-            cmd += f" -s {session}"
-        cmd += f" -d {source_path} -c {config_file}"
-        
-        logger.debug(f"dcm2bids command: {cmd}")
-        
-        try:
-            result = subprocess.run(
-                cmd,
-                shell=True,
-                check=True,
-                capture_output=True,
-                text=True,
-                executable='/bin/bash'
-            )
-            
-            # Log dcm2bids output for debugging
-            if result.stdout:
-                logger.debug(f"dcm2bids stdout:\n{result.stdout}")
-            if result.stderr:
-                logger.debug(f"dcm2bids stderr:\n{result.stderr}")
-            
-            # Verify that subject directory was actually created
-            expected_subj_dir = rawdata_dir / f"sub-{participant_id}"
-            if not expected_subj_dir.exists():
-                logger.error(
-                    f"✗ dcm2bids completed but subject directory was NOT created: {expected_subj_dir}\n"
-                    f"This indicates dcm2bids encountered an issue even though it reported success.\n"
-                    f"Possible causes:\n"
-                    f"  - dcm2bids config error\n"
-                    f"  - DICOM files missing or corrupted\n"
-                    f"  - dcm2bids output directory permissions issue\n"
-                    f"Please review dcm2bids logs for details."
+
+        if len(candidates) > 1:
+            if session:
+                logger.info(
+                    f"Found {len(candidates)} matching source candidates for {participant_id} "
+                    f"with session filter '{session}', processing all"
                 )
-                failed_participants.append(participant_id)
-                
-                # If we extracted from archive, still clean up
+            else:
+                logger.info(
+                    f"Autodiscovered {len(candidates)} source candidates for {participant_id}, processing all"
+                )
+
+        participant_had_success = False
+        participant_had_failure = False
+
+        for candidate in candidates:
+            effective_session = session or candidate.session
+
+            if not overwrite:
+                if effective_session:
+                    anat_dir = rawdata_dir / f"sub-{participant_id}" / f"ses-{effective_session}" / "anat"
+                else:
+                    anat_dir = rawdata_dir / f"sub-{participant_id}" / "anat"
+
+                if anat_dir.exists():
+                    logger.info(
+                        f"Participant {participant_id} already has DICOM data"
+                        + (f" for ses-{effective_session}" if effective_session else "")
+                        + ", skipping (use --overwrite to re-process)"
+                    )
+                    continue
+
+            if candidate.is_archive:
+                source_path, was_extracted = extract_archive_if_needed(
+                    dicom_dir,
+                    candidate.source_name,
+                    only_uncompressed=only_uncompressed,
+                )
+                if source_path is None:
+                    logger.error(f"Failed to resolve archive source for {candidate.source_name}")
+                    participant_had_failure = True
+                    continue
+            else:
+                source_path = candidate.source_path
+                was_extracted = False
+
+            if was_extracted:
+                extracted_archives.append((source_path, dicom_dir / f"{candidate.source_name}.tar.gz"))
+
+            # Run dcm2bids
+            logger.info(
+                f"Running dcm2bids for {participant_id}"
+                + (f" (ses-{effective_session})" if effective_session else "")
+                + "..."
+            )
+
+            # Build dcm2bids command
+            cmd = f"{venv_cmd}dcm2bids -o {rawdata_dir} -p {participant_id}"
+            if effective_session:
+                cmd += f" -s {effective_session}"
+            cmd += f" -d {source_path} -c {config_file}"
+
+            logger.debug(f"dcm2bids command: {cmd}")
+
+            try:
+                result = subprocess.run(
+                    cmd,
+                    shell=True,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    executable='/bin/bash'
+                )
+
+                # Log dcm2bids output for debugging
+                if result.stdout:
+                    logger.debug(f"dcm2bids stdout:\n{result.stdout}")
+                if result.stderr:
+                    logger.debug(f"dcm2bids stderr:\n{result.stderr}")
+
+                # Verify that subject directory was actually created
+                expected_subj_dir = rawdata_dir / f"sub-{participant_id}"
+                if not expected_subj_dir.exists():
+                    logger.error(
+                        f"✗ dcm2bids completed but subject directory was NOT created: {expected_subj_dir}\n"
+                        f"This indicates dcm2bids encountered an issue even though it reported success.\n"
+                        f"Possible causes:\n"
+                        f"  - dcm2bids config error\n"
+                        f"  - DICOM files missing or corrupted\n"
+                        f"  - dcm2bids output directory permissions issue\n"
+                        f"Please review dcm2bids logs for details."
+                    )
+                    participant_had_failure = True
+
+                    # If we extracted from archive, still clean up
+                    if was_extracted and source_path.exists():
+                        logger.info(f"Cleaning up extracted directory after failed conversion: {source_path.name}")
+                        try:
+                            shutil.rmtree(source_path)
+                            logger.info(f"✓ Cleaned up extracted directory: {source_path.name}")
+                        except Exception as e:
+                            logger.error(f"Failed to clean up {source_path.name}: {e}")
+                            logger.error(f"Please manually delete: {source_path}")
+                    continue
+
+                logger.info(
+                    f"✓ Successfully imported {participant_id}"
+                    + (f" (ses-{effective_session})" if effective_session else "")
+                )
+                if result.stdout:
+                    logger.debug(result.stdout)
+                participant_had_success = True
+
+                # Compress source data if requested (only after successful conversion)
+                if compress_source and not was_extracted:
+                    # Don't compress if we just extracted from an archive
+                    compressed_file = dicom_dir / f"{source_path.name}.tar.gz"
+                    if not compressed_file.exists():
+                        if create_verified_archive(source_path, compressed_file):
+                            # Archive verified successfully, safe to delete original
+                            logger.info(f"Deleting original directory after successful compression: {source_path.name}")
+                            try:
+                                shutil.rmtree(source_path)
+                                logger.info(f"✓ Deleted {source_path.name}")
+                            except Exception as e:
+                                logger.error(f"Failed to delete {source_path.name}: {e}")
+                                logger.error(f"Please manually delete: {source_path}")
+                        else:
+                            logger.warning(f"Archive creation/verification failed, keeping original directory: {source_path.name}")
+                    else:
+                        logger.info(f"Archive already exists: {compressed_file.name}")
+
+                # If we extracted from archive and conversion succeeded, clean up extracted directory
+                if was_extracted:
+                    logger.info(f"Cleaning up extracted directory: {source_path.name}")
+                    try:
+                        shutil.rmtree(source_path)
+                        logger.info(f"✓ Cleaned up extracted directory: {source_path.name}")
+                    except Exception as e:
+                        logger.error(f"Failed to clean up extracted directory {source_path.name}: {e}")
+                        logger.error(f"Please manually delete: {source_path}")
+
+            except subprocess.CalledProcessError as e:
+                logger.error(
+                    f"✗ Failed to import {participant_id}"
+                    + (f" (ses-{effective_session})" if effective_session else "")
+                    + f": {e.stderr}"
+                )
+                participant_had_failure = True
+
+                # If we extracted from archive and conversion failed, still clean up
                 if was_extracted and source_path.exists():
                     logger.info(f"Cleaning up extracted directory after failed conversion: {source_path.name}")
                     try:
@@ -465,57 +524,12 @@ def import_dicom(
                     except Exception as e:
                         logger.error(f"Failed to clean up {source_path.name}: {e}")
                         logger.error(f"Please manually delete: {source_path}")
-                continue
-            
-            logger.info(f"✓ Successfully imported {participant_id}")
-            if result.stdout:
-                logger.debug(result.stdout)
+
+        if participant_had_success:
             success_count += 1
-            successful_participants.append(participant_id)  # Track successful import
-            
-            # Compress source data if requested (only after successful conversion)
-            if compress_source and not was_extracted:
-                # Don't compress if we just extracted from an archive
-                compressed_file = dicom_dir / f"{source_path.name}.tar.gz"
-                if not compressed_file.exists():
-                    if create_verified_archive(source_path, compressed_file):
-                        # Archive verified successfully, safe to delete original
-                        logger.info(f"Deleting original directory after successful compression: {source_path.name}")
-                        try:
-                            shutil.rmtree(source_path)
-                            logger.info(f"✓ Deleted {source_path.name}")
-                        except Exception as e:
-                            logger.error(f"Failed to delete {source_path.name}: {e}")
-                            logger.error(f"Please manually delete: {source_path}")
-                    else:
-                        logger.warning(f"Archive creation/verification failed, keeping original directory: {source_path.name}")
-                else:
-                    logger.info(f"Archive already exists: {compressed_file.name}")
-            
-            # If we extracted from archive and conversion succeeded, clean up extracted directory
-            if was_extracted:
-                logger.info(f"Cleaning up extracted directory: {source_path.name}")
-                try:
-                    shutil.rmtree(source_path)
-                    logger.info(f"✓ Cleaned up extracted directory: {source_path.name}")
-                except Exception as e:
-                    logger.error(f"Failed to clean up extracted directory {source_path.name}: {e}")
-                    logger.error(f"Please manually delete: {source_path}")
-            
-        except subprocess.CalledProcessError as e:
-            logger.error(f"✗ Failed to import {participant_id}: {e.stderr}")
+            successful_participants.append(participant_id)
+        elif participant_had_failure:
             failed_participants.append(participant_id)
-            
-            # If we extracted from archive and conversion failed, still clean up
-            if was_extracted and source_path.exists():
-                logger.info(f"Cleaning up extracted directory after failed conversion: {source_path.name}")
-                try:
-                    shutil.rmtree(source_path)
-                    logger.info(f"✓ Cleaned up extracted directory: {source_path.name}")
-                except Exception as e:
-                    logger.error(f"Failed to clean up {source_path.name}: {e}")
-                    logger.error(f"Please manually delete: {source_path}")
-            continue
     
     # Cleanup tmp_dcm2bids directory (unless --keep-tmp-files is set)
     tmp_dir = rawdata_dir / "tmp_dcm2bids"

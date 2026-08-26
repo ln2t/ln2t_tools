@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import List, Optional, Dict
 from datetime import datetime
 
+from ln2t_tools.import_data.discovery import discover_source_candidates
+
 logger = logging.getLogger(__name__)
 
 # BIDS recording type mapping
@@ -617,7 +619,8 @@ def import_physio_inhouse(
     ds_initials: Optional[str] = None,
     session: Optional[str] = None,
     matching_tolerance_sec: Optional[float] = None,
-    overwrite: bool = False
+    overwrite: bool = False,
+    only_uncompressed: bool = False,
 ) -> tuple[bool, List[str]]:
     """Import physiological data to BIDS format using in-house processing.
     
@@ -703,107 +706,123 @@ def import_physio_inhouse(
         logger.info(f"Processing physio data for participant {participant_id}")
         logger.info(f"{'='*60}")
         
-        # Determine source directory
-        if ds_initials:
-            if session:
-                source_name = f"{ds_initials}{participant_id}SES{session}"
-            else:
-                source_name = f"{ds_initials}{participant_id}"
-            
-            physio_source_dir = physio_dir / source_name
-            
-            if not physio_source_dir.exists():
-                logger.error(f"Physio directory not found: {physio_source_dir}")
-                failed_participants.append(participant_id)
-                continue
-        else:
-            # Fallback to pattern matching
-            pattern = f"*{participant_id}*"
-            if session:
-                pattern = f"*{participant_id}*{session}*"
-            
-            matches = list(physio_dir.glob(pattern))
-            if not matches:
-                logger.error(f"No physio directory found matching {pattern}")
-                failed_participants.append(participant_id)
-                continue
-            elif len(matches) > 1:
-                logger.warning(f"Multiple matches: {[m.name for m in matches]}")
-                logger.info(f"Using first match: {matches[0].name}")
-            physio_source_dir = matches[0]
-        
-        logger.info(f"Physio source directory: {physio_source_dir}")
-        
-        # Find participant's fMRI data
-        subj_dir = rawdata_dir / f"sub-{participant_id}"
-        if session:
-            func_dir = subj_dir / f"ses-{session}" / "func"
-        else:
-            func_dir = subj_dir / "func"
-        
-        if not func_dir.exists():
-            logger.warning(f"fMRI directory not found: {func_dir}")
-            logger.warning("Cannot match physio without fMRI data. Skipping.")
-            failed_participants.append(participant_id)
-            continue
-        
-        # Parse physio files
-        physio_files = parse_physio_files(physio_source_dir)
-        if not physio_files:
-            logger.error(f"No valid physio files found in {physio_source_dir}")
-            failed_participants.append(participant_id)
-            continue
-        
-        logger.info(f"Found {len(physio_files)} physio data files:")
-        for pf in physio_files:
-            logger.info(f"  {pf['filename']} ({pf['signal_type']})")
-        
-        # Match physio files to fMRI runs
-        matches = match_physio_to_fmri(physio_files, func_dir, tolerance_sec=matching_tolerance_sec)
-        
-        if not matches:
-            logger.error("No matches found between physio and fMRI")
-            failed_participants.append(participant_id)
-            continue
-        
-        # Process each match
-        match_success = 0
-        for match in matches:
-            # Build output filename
-            if session:
-                output_name = f"sub-{participant_id}_ses-{session}_task-{match['task']}"
-            else:
-                output_name = f"sub-{participant_id}_task-{match['task']}"
-            
-            # Add run entity only if present in fMRI filename
-            if match['run'] is not None:
-                output_name += f"_run-{match['run']}"
-            
-            # Add recording entity
-            output_name += f"_recording-{match['signal_type'].lower()}"
-            
-            output_path = func_dir / output_name
-            
-            # Get dummy volumes for this specific task/run
-            task_dummy_volumes = get_dummy_volumes_for_task(config, match['task'], match['run'])
-            
-            success = process_physio_file(
-                physio_file=match['physio_file'],
-                signal_type=match['signal_type'],
-                tr=match['tr'],
-                dummy_volumes=task_dummy_volumes,
-                output_path=output_path
+        candidates = discover_source_candidates(
+            physio_dir,
+            participant_id=participant_id,
+            ds_initials=ds_initials,
+            requested_session=session,
+            only_uncompressed=only_uncompressed,
+        )
+
+        if not candidates:
+            logger.error(
+                f"No physio source found for {participant_id} "
+                f"(session filter: {session or 'auto'})"
             )
-            
-            if success:
-                match_success += 1
-        
-        if match_success > 0:
-            logger.info(f"✓ Successfully processed {match_success}/{len(matches)} physio files for {participant_id}")
+            failed_participants.append(participant_id)
+            continue
+
+        if len(candidates) > 1:
+            if session:
+                logger.info(
+                    f"Found {len(candidates)} matching physio source candidates for {participant_id} "
+                    f"with session filter '{session}', processing all"
+                )
+            else:
+                logger.info(
+                    f"Autodiscovered {len(candidates)} physio source candidates for {participant_id}, processing all"
+                )
+
+        participant_had_success = False
+        participant_had_failure = False
+
+        for candidate in candidates:
+            physio_source_dir = candidate.source_path
+            effective_session = session or candidate.session
+
+            logger.info(f"Physio source directory: {physio_source_dir}")
+
+            # Find participant's fMRI data
+            subj_dir = rawdata_dir / f"sub-{participant_id}"
+            if effective_session:
+                func_dir = subj_dir / f"ses-{effective_session}" / "func"
+            else:
+                func_dir = subj_dir / "func"
+
+            if not func_dir.exists():
+                logger.warning(f"fMRI directory not found: {func_dir}")
+                logger.warning("Cannot match physio without fMRI data. Skipping.")
+                participant_had_failure = True
+                continue
+
+            # Parse physio files
+            physio_files = parse_physio_files(physio_source_dir)
+            if not physio_files:
+                logger.error(f"No valid physio files found in {physio_source_dir}")
+                participant_had_failure = True
+                continue
+
+            logger.info(f"Found {len(physio_files)} physio data files:")
+            for pf in physio_files:
+                logger.info(f"  {pf['filename']} ({pf['signal_type']})")
+
+            # Match physio files to fMRI runs
+            matches = match_physio_to_fmri(physio_files, func_dir, tolerance_sec=matching_tolerance_sec)
+
+            if not matches:
+                logger.error("No matches found between physio and fMRI")
+                participant_had_failure = True
+                continue
+
+            # Process each match
+            match_success = 0
+            for match in matches:
+                # Build output filename
+                if effective_session:
+                    output_name = f"sub-{participant_id}_ses-{effective_session}_task-{match['task']}"
+                else:
+                    output_name = f"sub-{participant_id}_task-{match['task']}"
+
+                # Add run entity only if present in fMRI filename
+                if match['run'] is not None:
+                    output_name += f"_run-{match['run']}"
+
+                # Add recording entity
+                output_name += f"_recording-{match['signal_type'].lower()}"
+
+                output_path = func_dir / output_name
+
+                # Get dummy volumes for this specific task/run
+                task_dummy_volumes = get_dummy_volumes_for_task(config, match['task'], match['run'])
+
+                success = process_physio_file(
+                    physio_file=match['physio_file'],
+                    signal_type=match['signal_type'],
+                    tr=match['tr'],
+                    dummy_volumes=task_dummy_volumes,
+                    output_path=output_path
+                )
+
+                if success:
+                    match_success += 1
+
+            if match_success > 0:
+                logger.info(
+                    f"✓ Successfully processed {match_success}/{len(matches)} physio files for {participant_id}"
+                    + (f" (ses-{effective_session})" if effective_session else "")
+                )
+                participant_had_success = True
+            else:
+                logger.error(
+                    f"✗ Failed to process physio data for {participant_id}"
+                    + (f" (ses-{effective_session})" if effective_session else "")
+                )
+                participant_had_failure = True
+
+        if participant_had_success:
             success_count += 1
-            successful_participants.append(participant_id)  # Track successful import
-        else:
-            logger.error(f"✗ Failed to process physio data for {participant_id}")
+            successful_participants.append(participant_id)
+        elif participant_had_failure:
             failed_participants.append(participant_id)
     
     # Summary

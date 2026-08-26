@@ -15,6 +15,8 @@ from typing import List, Optional, Dict, Tuple
 from datetime import datetime, timedelta
 import nibabel as nib
 
+from ln2t_tools.import_data.discovery import discover_source_candidates
+
 logger = logging.getLogger(__name__)
 
 # Default path for scanner physio backup
@@ -86,7 +88,8 @@ def import_physio(
             ds_initials=ds_initials,
             session=session,
             compress_source=compress_source,
-            apptainer_dir=apptainer_dir
+            apptainer_dir=apptainer_dir,
+            only_uncompressed=only_uncompressed,
         )
     else:
         logger.info("Using in-house processing for physiological data import")
@@ -107,7 +110,8 @@ def import_physio(
             ds_initials=ds_initials,
             session=session,
             matching_tolerance_sec=matching_tolerance_sec,
-            overwrite=overwrite
+            overwrite=overwrite,
+            only_uncompressed=only_uncompressed,
         )
 
 
@@ -166,7 +170,8 @@ def import_physio_phys2bids(
     ds_initials: Optional[str] = None,
     session: Optional[str] = None,
     compress_source: bool = False,
-    apptainer_dir: Path = Path("/opt/apptainer")
+    apptainer_dir: Path = Path("/opt/apptainer"),
+    only_uncompressed: bool = False,
 ) -> tuple[bool, List[str]]:
     """Import physiological data to BIDS format using phys2bids.
     
@@ -239,103 +244,124 @@ def import_physio_phys2bids(
         logger.info(f"Processing physio data for participant {participant_id}")
         logger.info(f"{'='*60}")
         
-        # Determine source directory using strict pattern
-        if ds_initials:
-            if session:
-                source_name = f"{ds_initials}{participant_id}SES{session}"
-            else:
-                source_name = f"{ds_initials}{participant_id}"
-            
-            physio_source_dir = physio_dir / source_name
-            
-            if not physio_source_dir.exists():
-                logger.error(f"Physio directory not found: {physio_source_dir}")
-                logger.error(f"Expected naming: {source_name}")
-                failed_participants.append(participant_id)
-                continue
-        else:
-            # Fallback to flexible matching
-            pattern = f"*{participant_id}*"
-            if session:
-                pattern = f"*{participant_id}*{session}*"
-            
-            matches = list(physio_dir.glob(pattern))
-            if not matches:
-                logger.error(f"No physio directory found matching {pattern}")
-                failed_participants.append(participant_id)
-                continue
-            elif len(matches) > 1:
-                logger.warning(f"Multiple matches: {[m.name for m in matches]}")
-                logger.info(f"Using first match: {matches[0].name}")
-            physio_source_dir = matches[0]
-        
-        logger.info(f"Physio source directory: {physio_source_dir}")
-        
-        # Find participant's fMRI data
-        subj_dir = rawdata_dir / f"sub-{participant_id}"
-        if session:
-            func_dir = subj_dir / f"ses-{session}" / "func"
-        else:
-            func_dir = subj_dir / "func"
-        
-        if not func_dir.exists():
-            logger.warning(f"fMRI directory not found: {func_dir}")
-            logger.warning("Cannot match physio without fMRI data. Skipping.")
-            failed_participants.append(participant_id)
-            continue
-        
-        # Parse physio files
-        physio_files = parse_physio_files(physio_source_dir)
-        if not physio_files:
-            logger.error(f"No valid physio files found in {physio_source_dir}")
-            failed_participants.append(participant_id)
-            continue
-        
-        logger.info(f"Found {len(physio_files)} physio data files (trigger files excluded):")
-        for pf in physio_files:
-            logger.info(f"  {pf['filename']}")
-            logger.info(f"    Signal: {pf['signal_type']}, End time: {pf['end_time']}")
-        
-        # Match physio files to fMRI runs
-        matches = match_physio_to_fmri(physio_files, func_dir, participant_id, session)
-        
-        if not matches:
-            logger.error("No matches found between physio and fMRI")
-            failed_participants.append(participant_id)
-            continue
-        
-        # Create heuristic file
-        heur_file = create_heuristic_file(physio_source_dir, matches)
-        
-        # Run phys2bids for each match
-        match_success = 0
-        for match in matches:
-            success = run_phys2bids(
-                physio_file=match['physio_file'],
-                physio_dir=physio_source_dir,
-                output_dir=rawdata_dir,
-                sourcedata_dir=sourcedata_dir,
-                dataset=dataset,
-                participant_id=participant_id,
-                session=session,
-                heur_file=heur_file,
-                tr=match['tr'],
-                ntp=match['ntp'],
-                container_path=container_path
+        candidates = discover_source_candidates(
+            physio_dir,
+            participant_id=participant_id,
+            ds_initials=ds_initials,
+            requested_session=session,
+            only_uncompressed=only_uncompressed,
+        )
+
+        if not candidates:
+            logger.error(
+                f"No physio source found for {participant_id} "
+                f"(session filter: {session or 'auto'})"
             )
-            if success:
-                match_success += 1
-        
-        if match_success > 0:
-            logger.info(f"✓ Successfully imported {match_success}/{len(matches)} physio files for {participant_id}")
+            failed_participants.append(participant_id)
+            continue
+
+        if len(candidates) > 1:
+            if session:
+                logger.info(
+                    f"Found {len(candidates)} matching physio source candidates for {participant_id} "
+                    f"with session filter '{session}', processing all"
+                )
+            else:
+                logger.info(
+                    f"Autodiscovered {len(candidates)} physio source candidates for {participant_id}, processing all"
+                )
+
+        participant_had_success = False
+        participant_had_failure = False
+
+        for candidate in candidates:
+            physio_source_dir = candidate.source_path
+            effective_session = session or candidate.session
+
+            logger.info(f"Physio source directory: {physio_source_dir}")
+
+            # Find participant's fMRI data
+            subj_dir = rawdata_dir / f"sub-{participant_id}"
+            if effective_session:
+                func_dir = subj_dir / f"ses-{effective_session}" / "func"
+            else:
+                func_dir = subj_dir / "func"
+
+            if not func_dir.exists():
+                logger.warning(f"fMRI directory not found: {func_dir}")
+                logger.warning("Cannot match physio without fMRI data. Skipping.")
+                participant_had_failure = True
+                continue
+
+            # Parse physio files
+            physio_files = parse_physio_files(physio_source_dir)
+            if not physio_files:
+                logger.error(f"No valid physio files found in {physio_source_dir}")
+                participant_had_failure = True
+                continue
+
+            logger.info(f"Found {len(physio_files)} physio data files (trigger files excluded):")
+            for pf in physio_files:
+                logger.info(f"  {pf['filename']}")
+                logger.info(f"    Signal: {pf['signal_type']}, End time: {pf['end_time']}")
+
+            # Match physio files to fMRI runs
+            matches = match_physio_to_fmri(physio_files, func_dir, participant_id, effective_session)
+
+            if not matches:
+                logger.error("No matches found between physio and fMRI")
+                participant_had_failure = True
+                continue
+
+            # Create heuristic file
+            heur_file = create_heuristic_file(physio_source_dir, matches)
+
+            # Run phys2bids for each match
+            match_success = 0
+            for match in matches:
+                success = run_phys2bids(
+                    physio_file=match['physio_file'],
+                    physio_dir=physio_source_dir,
+                    output_dir=rawdata_dir,
+                    sourcedata_dir=sourcedata_dir,
+                    dataset=dataset,
+                    participant_id=participant_id,
+                    session=effective_session,
+                    heur_file=heur_file,
+                    tr=match['tr'],
+                    ntp=match['ntp'],
+                    container_path=container_path
+                )
+                if success:
+                    match_success += 1
+
+            if match_success > 0:
+                logger.info(
+                    f"✓ Successfully imported {match_success}/{len(matches)} physio files for {participant_id}"
+                    + (f" (ses-{effective_session})" if effective_session else "")
+                )
+                participant_had_success = True
+
+                # Compress source files if requested
+                if compress_source:
+                    if physio_source_dir.parent == physio_dir:
+                        compress_physio_source(physio_dir, physio_source_dir.name)
+                    else:
+                        logger.info(
+                            "Skipping source compression for nested session folder "
+                            f"{physio_source_dir}"
+                        )
+            else:
+                logger.error(
+                    f"✗ Failed to import physio data for {participant_id}"
+                    + (f" (ses-{effective_session})" if effective_session else "")
+                )
+                participant_had_failure = True
+
+        if participant_had_success:
             success_count += 1
-            successful_participants.append(participant_id)  # Track successful import
-            
-            # Compress source files if requested
-            if compress_source:
-                compress_physio_source(physio_dir, physio_source_dir.name)
-        else:
-            logger.error(f"✗ Failed to import physio data for {participant_id}")
+            successful_participants.append(participant_id)
+        elif participant_had_failure:
             failed_participants.append(participant_id)
     
     # Summary
@@ -1000,14 +1026,21 @@ def pre_import_physio(
         logger.info(f"{'='*60}")
         
         # Step 1: Find DICOM file and extract metadata
-        dicom_file = find_dicom_for_participant(
-            dicom_dir, participant_id, ds_initials, session, only_uncompressed=only_uncompressed
+        dicom_source = find_dicom_for_participant(
+            dicom_dir,
+            participant_id,
+            ds_initials,
+            session,
+            only_uncompressed=only_uncompressed,
+            return_session=True,
         )
-        
-        if dicom_file is None:
+
+        if dicom_source is None:
             logger.error(f"Could not find DICOM for {participant_id}")
             failed_participants.append(participant_id)
             continue
+
+        dicom_file, detected_session = dicom_source
         
         metadata = get_dicom_metadata(dicom_file)
         
@@ -1039,8 +1072,9 @@ def pre_import_physio(
             logger.info(f"    - {filepath.name} ({parsed['signal_type']}{parsed['data_type']}, {time_diff:.1f} min diff)")
         
         # Step 3: Copy physio files to sourcedata/physio
-        if session:
-            output_dir = physio_output_dir / f"{ds_initials}{participant_id}SES{session}"
+        output_session = session or detected_session
+        if output_session:
+            output_dir = physio_output_dir / f"{ds_initials}{participant_id}SES{output_session}"
         else:
             output_dir = physio_output_dir / f"{ds_initials}{participant_id}"
         
