@@ -55,6 +55,14 @@ def _parse_sub_source_name(base_name: str) -> Optional[str]:
     return match.group("pid")
 
 
+def _parse_sub_session_archive_name(base_name: str) -> Optional[tuple[str, str]]:
+    """Parse archive basenames like sub-0042_ses-01."""
+    match = re.match(r"^sub-(?P<pid>[A-Za-z0-9]+)_ses-(?P<ses>[A-Za-z0-9]+)$", base_name)
+    if not match:
+        return None
+    return match.group("pid"), match.group("ses")
+
+
 def discover_participants_from_source_dir(
     source_dir: Path,
     ds_initials: Optional[str] = None,
@@ -76,6 +84,11 @@ def discover_participants_from_source_dir(
         sub_participant = _parse_sub_source_name(base_name)
         if sub_participant:
             participants.add(sub_participant)
+            continue
+
+        sub_session_archive = _parse_sub_session_archive_name(base_name)
+        if sub_session_archive:
+            participants.add(sub_session_archive[0])
 
     return sorted(participants)
 
@@ -117,6 +130,22 @@ def discover_source_candidates(
         # BIDS-like format: sub-0042[/ses-01]
         sub_pid = _parse_sub_source_name(base_name)
         if not sub_pid or sub_pid != normalized_pid:
+            sub_session_archive = _parse_sub_session_archive_name(base_name)
+            if not sub_session_archive:
+                continue
+            archive_pid, archive_session = sub_session_archive
+            if archive_pid != normalized_pid:
+                continue
+            if requested_session and archive_session != requested_session:
+                continue
+            candidates.append(
+                SourceCandidate(
+                    source_path=source_dir / f"sub-{archive_pid}" / f"ses-{archive_session}",
+                    source_name=base_name,
+                    session=archive_session,
+                    is_archive=is_archive,
+                )
+            )
             continue
 
         if is_archive:
@@ -170,4 +199,18 @@ def discover_source_candidates(
             str(c.source_path),
         )
     )
-    return candidates
+
+    # Prefer one candidate per discovered session to avoid processing the same
+    # session twice when both directory and archive are present.
+    deduped: List[SourceCandidate] = []
+    seen_session_keys: Set[str] = set()
+    for candidate in candidates:
+        if candidate.session is None:
+            deduped.append(candidate)
+            continue
+        if candidate.session in seen_session_keys:
+            continue
+        seen_session_keys.add(candidate.session)
+        deduped.append(candidate)
+
+    return deduped

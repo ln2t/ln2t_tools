@@ -153,9 +153,9 @@ def find_dicom_for_participant(
         try:
             with tarfile.open(archive_path, 'r:gz') as tar:
                 tar.extractall(path=dicom_dir)
-            source_path = dicom_dir / candidate.source_name
+            source_path = candidate.source_path
             if not source_path.exists():
-                logger.error(f"Extracted archive but {candidate.source_name} not found")
+                logger.error(f"Extracted archive but expected directory not found: {source_path}")
                 return None
         except Exception as e:
             logger.error(f"Failed to extract DICOM archive: {e}")
@@ -637,7 +637,8 @@ def create_verified_archive(source_path: Path, archive_path: Path) -> bool:
 def extract_archive_if_needed(
     mrs_dir: Path,
     source_name: str,
-    only_uncompressed: bool = False
+    only_uncompressed: bool = False,
+    expected_source_path: Optional[Path] = None,
 ) -> Tuple[Optional[Path], bool]:
     """Extract archive if directory doesn't exist but archive does.
     
@@ -657,7 +658,7 @@ def extract_archive_if_needed(
     Tuple[Optional[Path], bool]
         (Path to source directory or None if not found, True if was extracted from archive)
     """
-    source_path = mrs_dir / source_name
+    source_path = expected_source_path if expected_source_path is not None else mrs_dir / source_name
     archive_path = mrs_dir / f"{source_name}.tar.gz"
     
     # If directory exists, use it directly
@@ -689,6 +690,70 @@ def extract_archive_if_needed(
     
     # Neither directory nor archive exists
     return None, False
+
+
+def _build_archive_target(source_root: Path, source_path: Path) -> tuple[Path, str]:
+    """Build archive path and tar arcname for source compression."""
+    if (
+        source_path.parent.parent == source_root
+        and source_path.parent.name.startswith("sub-")
+        and source_path.name.startswith("ses-")
+    ):
+        archive_base = f"{source_path.parent.name}_{source_path.name}"
+        arcname = f"{source_path.parent.name}/{source_path.name}"
+        return source_root / f"{archive_base}.tar.gz", arcname
+
+    return source_root / f"{source_path.name}.tar.gz", source_path.name
+
+
+def create_verified_archive_with_arcname(source_path: Path, archive_path: Path, arcname: str) -> bool:
+    """Create a tar.gz archive and verify while respecting a custom arcname."""
+    temp_archive = archive_path.parent / f".{archive_path.name}.tmp"
+
+    try:
+        logger.info(f"Creating archive: {archive_path.name}...")
+        with tarfile.open(temp_archive, "w:gz") as tar:
+            tar.add(source_path, arcname=arcname)
+
+        logger.info("Verifying archive integrity...")
+        with tarfile.open(temp_archive, 'r:gz') as tar:
+            members = tar.getmembers()
+            archive_files = {m.name: m.size for m in members if m.isfile()}
+
+        source_files = {}
+        for root, dirs, files in os.walk(source_path):
+            for f in files:
+                filepath = Path(root) / f
+                rel_path = filepath.relative_to(source_path)
+                archive_rel = Path(arcname) / rel_path
+                source_files[str(archive_rel)] = filepath.stat().st_size
+
+        if len(archive_files) != len(source_files):
+            logger.error(
+                "Archive verification failed: file count mismatch "
+                f"(source: {len(source_files)}, archive: {len(archive_files)})"
+            )
+            temp_archive.unlink(missing_ok=True)
+            return False
+
+        for name, size in source_files.items():
+            if name not in archive_files:
+                logger.error(f"Archive verification failed: missing file {name}")
+                temp_archive.unlink(missing_ok=True)
+                return False
+            if archive_files[name] != size:
+                logger.error(f"Archive verification failed: size mismatch for {name}")
+                temp_archive.unlink(missing_ok=True)
+                return False
+
+        temp_archive.rename(archive_path)
+        logger.info(f"✓ Archive created and verified: {archive_path.name}")
+        return True
+
+    except Exception as e:
+        logger.error(f"Failed to create archive: {e}")
+        temp_archive.unlink(missing_ok=True)
+        return False
 
 
 def import_mrs(
@@ -918,6 +983,7 @@ def import_mrs(
                     mrs_dir,
                     candidate.source_name,
                     only_uncompressed=only_uncompressed,
+                    expected_source_path=candidate.source_path,
                 )
                 if source_path is None:
                     logger.error(f"Failed to resolve archive source for {candidate.source_name}")
@@ -965,9 +1031,9 @@ def import_mrs(
                 # Compress source data if requested (only after successful conversion)
                 if compress_source and not was_extracted:
                     # Don't compress if we just extracted from an archive
-                    compressed_file = mrs_dir / f"{source_path.name}.tar.gz"
+                    compressed_file, arcname = _build_archive_target(mrs_dir, source_path)
                     if not compressed_file.exists():
-                        if create_verified_archive(source_path, compressed_file):
+                        if create_verified_archive_with_arcname(source_path, compressed_file, arcname):
                             # Archive verified successfully, safe to delete original
                             logger.info(f"Deleting original directory after successful compression: {source_path.name}")
                             shutil.rmtree(source_path)
