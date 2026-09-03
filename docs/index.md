@@ -6,7 +6,6 @@ This directory contains detailed documentation for `ln2t_tools` developers and a
 
 | Document | Purpose | Audience | Time |
 |----------|---------|----------|------|
-| [Data Import Guide](data_import.md) | BIDS conversion for all data types | Lab administrators, data managers | 30-45 min |
 | [Adding a New Tool](adding_new_tool.md) | Extend `ln2t_tools` with new pipelines | Tool developers, contributors | 45-60 min |
 | [Tool from Webpage Workflow](agent_workflows/tool_from_webpage.md) | Agent-first pipeline integration from URL | Developers using coding agents | 15-25 min |
 | [Agent Prompt Template](agent_workflows/agent_prompt_add_tool.md) | Reusable prompt for agent implementation | Developers using coding agents | 5-10 min |
@@ -14,20 +13,6 @@ This directory contains detailed documentation for `ln2t_tools` developers and a
 | [MELD Graph Setup](meld_graph.md) | Advanced FCD lesion detection workflow | Researchers using MELD | 20-30 min |
 
 ## Documentation by Topic
-
-### Data Management
-
-#### [Data Import Guide](data_import.md)
-Comprehensive guide to converting raw neuroimaging data to BIDS format. Covers:
-- **DICOM**: Conversion with dcm2bids and optional defacing
-- **MRS**: Magnetic Resonance Spectroscopy conversion with spec2nii
-- **Physiological Data**: GE monitor data processing with phys2bids
-- **MEG**: Complete MEG workflow including MaxFilter derivatives, calibration files, and head shape extraction
-- Configuration file setup for each datatype
-- Directory structure and naming conventions
-- Participants mapping and session handling
-
-**Use when**: Setting up data import pipelines for your lab
 
 ### Tool Development
 

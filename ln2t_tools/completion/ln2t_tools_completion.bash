@@ -5,7 +5,7 @@ _ln2t_tools_completion() {
     _init_completion || return
 
     # List of tools
-    local tools="freesurfer fastsurfer fmriprep qsiprep qsirecon meld_graph cvrmap bids_validator mri2print mriqc import"
+    local tools="freesurfer fastsurfer fmriprep qsiprep qsirecon meld_graph cvrmap bids_validator mri2print mriqc"
     
     # Function to get dataset name from command line
     _get_dataset_name() {
@@ -51,19 +51,13 @@ _ln2t_tools_completion() {
 
     # Handle options
     case $prev in
-        freesurfer|fastsurfer|fmriprep|qsiprep|qsirecon|meld_graph|cvrmap|bids_validator|mri2print|mriqc|import)
+        freesurfer|fastsurfer|fmriprep|qsiprep|qsirecon|meld_graph|cvrmap|bids_validator|mri2print|mriqc)
             COMPREPLY=( $(compgen -W "--dataset" -- "$cur") )
             return 0
             ;;
         --dataset)
-            # Get available datasets from rawdata directory (or sourcedata for import tool)
-            if [[ ${words[1]} == "import" ]]; then
-                # For import tool, look in sourcedata directory
-                local datasets=$(find -L ~/sourcedata -maxdepth 1 -name "*-sourcedata" -type d -printf "%f\n" 2>/dev/null | sed 's/-sourcedata$//')
-            else
-                # For all other tools, look in rawdata directory
-                local datasets=$(find -L ~/rawdata -maxdepth 1 -name "*-rawdata" -type d -printf "%f\n" 2>/dev/null | sed 's/-rawdata$//')
-            fi
+            # Get available datasets from rawdata directory
+            local datasets=$(find -L ~/rawdata -maxdepth 1 -name "*-rawdata" -type d -printf "%f\n" 2>/dev/null | sed 's/-rawdata$//')
             COMPREPLY=( $(compgen -W "${datasets}" -- "$cur") )
             return 0
             ;;
@@ -76,11 +70,6 @@ _ln2t_tools_completion() {
                 COMPREPLY=( $(compgen -W "${subjects}" -- "$cur") )
                 return 0
             fi
-            ;;
-        --datatype)
-            # Completion for import datatypes
-            COMPREPLY=( $(compgen -W "dicom physio mrs all" -- "$cur") )
-            return 0
             ;;
         --denoise-method)
             # Completion for QSIPrep denoise methods
@@ -128,17 +117,12 @@ _ln2t_tools_completion() {
             if [[ ${words[1]} == "cvrmap" ]]; then
                 opts+=" --task --fmriprep-version --space --baseline-method --roi-probe --roi-coordinates --roi-radius --n-jobs --config"
             fi
-            
-            # Add Import specific options
-            if [[ ${words[1]} == "import" ]]; then
-                opts+=" --datatype --session --ds-initials --compress-source --deface --import-env"
-            fi
 
             # Add MRIQC specific options
             if [[ ${words[1]} == "mriqc" ]]; then
                 opts+=" --participant-level --group-level"
             fi
-            
+
             COMPREPLY=( $(compgen -W "${opts}" -- "$cur") )
             return 0
             ;;
