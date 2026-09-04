@@ -6,9 +6,14 @@ import shutil
 import tarfile
 import os
 from pathlib import Path
-from typing import List, Optional, Tuple, Dict
+from typing import List, Optional, Tuple, Dict, Union
 from datetime import datetime, timedelta
 import json
+
+from ln2t_tools.import_data.discovery import (
+    discover_participants_from_source_dir,
+    discover_source_candidates,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -94,8 +99,9 @@ def find_dicom_for_participant(
     participant_label: str,
     ds_initials: str,
     session: Optional[str] = None,
-    only_uncompressed: bool = False
-) -> Optional[Path]:
+    only_uncompressed: bool = False,
+    return_session: bool = False,
+) -> Optional[Union[Path, Tuple[Path, Optional[str]]]]:
     """Find a DICOM file for a given participant.
     
     Parameters
@@ -117,35 +123,45 @@ def find_dicom_for_participant(
     Optional[Path]
         Path to a DICOM file, or None if not found
     """
-    # Build expected source directory name
-    if session:
-        source_name = f"{ds_initials}{participant_label}SES{session}"
-    else:
-        source_name = f"{ds_initials}{participant_label}"
-    
-    # Check for directory
-    source_path = dicom_dir / source_name
-    if not source_path.exists():
-        # Try extracting from archive (unless only_uncompressed is set)
-        if not only_uncompressed:
-            archive_path = dicom_dir / f"{source_name}.tar.gz"
-            if archive_path.exists():
-                logger.info(f"Extracting DICOM archive for metadata: {archive_path.name}")
-                try:
-                    with tarfile.open(archive_path, 'r:gz') as tar:
-                        tar.extractall(path=dicom_dir)
-                    if not source_path.exists():
-                        logger.error(f"Extracted archive but {source_name} not found")
-                        return None
-                except Exception as e:
-                    logger.error(f"Failed to extract DICOM archive: {e}")
-                    return None
-            else:
-                logger.error(f"DICOM source not found: {source_name}")
+    candidates = discover_source_candidates(
+        dicom_dir,
+        participant_id=participant_label,
+        ds_initials=ds_initials,
+        requested_session=session,
+        only_uncompressed=only_uncompressed,
+    )
+
+    if not candidates:
+        logger.error(
+            f"DICOM source not found for participant {participant_label} "
+            f"(session filter: {session or 'auto'})"
+        )
+        return None
+
+    if len(candidates) > 1:
+        logger.info(
+            f"Autodiscovered multiple DICOM source candidates for {participant_label}; "
+            f"using first for metadata lookup: {candidates[0].source_path}"
+        )
+
+    candidate = candidates[0]
+    source_path = candidate.source_path
+
+    if candidate.is_archive:
+        archive_path = dicom_dir / f"{candidate.source_name}.tar.gz"
+        logger.info(f"Extracting DICOM archive for metadata: {archive_path.name}")
+        try:
+            with tarfile.open(archive_path, 'r:gz') as tar:
+                tar.extractall(path=dicom_dir)
+            source_path = candidate.source_path
+            if not source_path.exists():
+                logger.error(f"Extracted archive but expected directory not found: {source_path}")
                 return None
-        else:
-            logger.error(f"DICOM source not found: {source_name} (--only-uncompressed is active)")
+        except Exception as e:
+            logger.error(f"Failed to extract DICOM archive: {e}")
             return None
+
+    detected_session = session or candidate.session
     
     # Find a DICOM file (any will do, metadata should be consistent)
     for root, dirs, files in os.walk(source_path):
@@ -156,6 +172,8 @@ def find_dicom_for_participant(
                 continue
             # Check if it looks like a DICOM (no extension or .dcm)
             if not filepath.suffix or filepath.suffix.lower() == '.dcm':
+                if return_session:
+                    return filepath, detected_session
                 return filepath
     
     logger.error(f"No DICOM files found in {source_path}")
@@ -352,14 +370,21 @@ def pre_import_mrs(
         logger.info(f"{'='*60}")
         
         # Step 1: Find DICOM file and extract metadata
-        dicom_file = find_dicom_for_participant(
-            dicom_dir, participant_id, ds_initials, session, only_uncompressed=only_uncompressed
+        dicom_source = find_dicom_for_participant(
+            dicom_dir,
+            participant_id,
+            ds_initials,
+            session,
+            only_uncompressed=only_uncompressed,
+            return_session=True,
         )
-        
-        if dicom_file is None:
+
+        if dicom_source is None:
             logger.error(f"Could not find DICOM for {participant_id}")
             failed_participants.append(participant_id)
             continue
+
+        dicom_file, detected_session = dicom_source
         
         metadata = get_dicom_metadata(dicom_file)
         
@@ -410,8 +435,9 @@ def pre_import_mrs(
             logger.info(f"    - {pf}")
         
         # Step 3: Copy P-files to mrs directory
-        if session:
-            output_dir = mrs_output_dir / f"{ds_initials}{participant_id}SES{session}"
+        output_session = session or detected_session
+        if output_session:
+            output_dir = mrs_output_dir / f"{ds_initials}{participant_id}SES{output_session}"
         else:
             output_dir = mrs_output_dir / f"{ds_initials}{participant_id}"
         
@@ -483,36 +509,11 @@ def discover_participants_from_mrs_dir(
     List[str]
         List of participant labels (without dataset initials or 'sub-' prefix)
     """
-    participants = set()
-    
-    # Pattern: {ds_initials}* (e.g., CB001, CB002, HP042SES1)
-    # Look for both directories and .tar.gz archives (or only directories if only_uncompressed=True)
-    
-    for item in mrs_dir.iterdir():
-        name = item.name
-        is_archive = name.endswith('.tar.gz')
-        
-        # Skip archives if only_uncompressed is True
-        if is_archive and only_uncompressed:
-            continue
-        
-        # Remove .tar.gz extension if present
-        if is_archive:
-            name = name[:-7]  # Remove '.tar.gz'
-        
-        # Check if it starts with the dataset initials
-        if name.startswith(ds_initials):
-            # Extract participant ID by removing the initials
-            participant_part = name[len(ds_initials):]
-            
-            # Handle session suffix (e.g., "042SES1" -> "042")
-            if 'SES' in participant_part.upper():
-                participant_part = participant_part.upper().split('SES')[0]
-            
-            if participant_part:
-                participants.add(participant_part)
-    
-    result = sorted(list(participants))
+    result = discover_participants_from_source_dir(
+        mrs_dir,
+        ds_initials=ds_initials,
+        only_uncompressed=only_uncompressed,
+    )
     logger.info(f"Discovered {len(result)} participants from {mrs_dir}: {result}")
     return result
 
@@ -636,7 +637,8 @@ def create_verified_archive(source_path: Path, archive_path: Path) -> bool:
 def extract_archive_if_needed(
     mrs_dir: Path,
     source_name: str,
-    only_uncompressed: bool = False
+    only_uncompressed: bool = False,
+    expected_source_path: Optional[Path] = None,
 ) -> Tuple[Optional[Path], bool]:
     """Extract archive if directory doesn't exist but archive does.
     
@@ -656,7 +658,7 @@ def extract_archive_if_needed(
     Tuple[Optional[Path], bool]
         (Path to source directory or None if not found, True if was extracted from archive)
     """
-    source_path = mrs_dir / source_name
+    source_path = expected_source_path if expected_source_path is not None else mrs_dir / source_name
     archive_path = mrs_dir / f"{source_name}.tar.gz"
     
     # If directory exists, use it directly
@@ -688,6 +690,70 @@ def extract_archive_if_needed(
     
     # Neither directory nor archive exists
     return None, False
+
+
+def _build_archive_target(source_root: Path, source_path: Path) -> tuple[Path, str]:
+    """Build archive path and tar arcname for source compression."""
+    if (
+        source_path.parent.parent == source_root
+        and source_path.parent.name.startswith("sub-")
+        and source_path.name.startswith("ses-")
+    ):
+        archive_base = f"{source_path.parent.name}_{source_path.name}"
+        arcname = f"{source_path.parent.name}/{source_path.name}"
+        return source_root / f"{archive_base}.tar.gz", arcname
+
+    return source_root / f"{source_path.name}.tar.gz", source_path.name
+
+
+def create_verified_archive_with_arcname(source_path: Path, archive_path: Path, arcname: str) -> bool:
+    """Create a tar.gz archive and verify while respecting a custom arcname."""
+    temp_archive = archive_path.parent / f".{archive_path.name}.tmp"
+
+    try:
+        logger.info(f"Creating archive: {archive_path.name}...")
+        with tarfile.open(temp_archive, "w:gz") as tar:
+            tar.add(source_path, arcname=arcname)
+
+        logger.info("Verifying archive integrity...")
+        with tarfile.open(temp_archive, 'r:gz') as tar:
+            members = tar.getmembers()
+            archive_files = {m.name: m.size for m in members if m.isfile()}
+
+        source_files = {}
+        for root, dirs, files in os.walk(source_path):
+            for f in files:
+                filepath = Path(root) / f
+                rel_path = filepath.relative_to(source_path)
+                archive_rel = Path(arcname) / rel_path
+                source_files[str(archive_rel)] = filepath.stat().st_size
+
+        if len(archive_files) != len(source_files):
+            logger.error(
+                "Archive verification failed: file count mismatch "
+                f"(source: {len(source_files)}, archive: {len(archive_files)})"
+            )
+            temp_archive.unlink(missing_ok=True)
+            return False
+
+        for name, size in source_files.items():
+            if name not in archive_files:
+                logger.error(f"Archive verification failed: missing file {name}")
+                temp_archive.unlink(missing_ok=True)
+                return False
+            if archive_files[name] != size:
+                logger.error(f"Archive verification failed: size mismatch for {name}")
+                temp_archive.unlink(missing_ok=True)
+                return False
+
+        temp_archive.rename(archive_path)
+        logger.info(f"✓ Archive created and verified: {archive_path.name}")
+        return True
+
+    except Exception as e:
+        logger.error(f"Failed to create archive: {e}")
+        temp_archive.unlink(missing_ok=True)
+        return False
 
 
 def import_mrs(
@@ -878,85 +944,128 @@ def import_mrs(
     
     for participant in participant_labels:
         participant_id = participant.replace('sub-', '')
-        
-        # Determine source directory name using strict pattern
-        # Use strict naming convention: AB042 or AB042SES4
-        if session:
-            source_name = f"{ds_initials}{participant_id}SES{session}"
-        else:
-            source_name = f"{ds_initials}{participant_id}"
-        
-        # Try to get source path (extract from archive if needed)
-        source_path, was_extracted = extract_archive_if_needed(mrs_dir, source_name, only_uncompressed=only_uncompressed)
-        
-        if source_path is None:
-            if only_uncompressed:
-                logger.error(f"Source MRS not found: {source_name} (checked directory only, --only-uncompressed is active)")
-            else:
-                logger.error(f"Source MRS not found: {source_name} (checked directory and .tar.gz archive)")
-            logger.error(f"Expected naming convention: {ds_initials}{participant_id}" + 
-                       (f"SES{session}" if session else ""))
-            failed_participants.append(participant_id)
-            continue
-        
-        # Run spec2bids
-        logger.info(f"Running spec2bids for {participant_id}...")
-        
-        # Build spec2bids command
-        # Use the full path if we found it in the priority location, otherwise use the venv command
-        if spec2bids_path:
-            cmd = f"{spec2bids_path} -p {participant_id}"
-        else:
-            cmd = f"{venv_cmd}spec2bids -p {participant_id}"
-        
-        if session:
-            cmd += f" -s {session}"
-        cmd += f" -o {rawdata_dir} -d {source_path} -c {config_file}"
-        
-        try:
-            result = subprocess.run(
-                cmd,
-                shell=True,
-                check=True,
-                capture_output=True,
-                text=True,
-                executable='/bin/bash'
+
+        candidates = discover_source_candidates(
+            mrs_dir,
+            participant_id=participant_id,
+            ds_initials=ds_initials,
+            requested_session=session,
+            only_uncompressed=only_uncompressed,
+        )
+
+        if not candidates:
+            logger.error(
+                f"Source MRS not found for participant {participant_id} "
+                f"(session filter: {session or 'auto'})"
             )
-            logger.info(f"✓ Successfully imported MRS data for {participant_id}")
-            if result.stdout:
-                logger.debug(result.stdout)
-            success_count += 1
-            successful_participants.append(participant_id)  # Track successful import
-            
-            # Compress source data if requested (only after successful conversion)
-            if compress_source and not was_extracted:
-                # Don't compress if we just extracted from an archive
-                compressed_file = mrs_dir / f"{source_path.name}.tar.gz"
-                if not compressed_file.exists():
-                    if create_verified_archive(source_path, compressed_file):
-                        # Archive verified successfully, safe to delete original
-                        logger.info(f"Deleting original directory after successful compression: {source_path.name}")
-                        shutil.rmtree(source_path)
-                        logger.info(f"✓ Deleted {source_path.name}")
-                    else:
-                        logger.warning(f"Archive creation/verification failed, keeping original directory: {source_path.name}")
-                else:
-                    logger.info(f"Archive already exists: {compressed_file.name}")
-            
-            # If we extracted from archive and conversion succeeded, clean up extracted directory
-            if was_extracted:
-                logger.info(f"Cleaning up extracted directory: {source_path.name}")
-                shutil.rmtree(source_path)
-            
-        except subprocess.CalledProcessError as e:
-            logger.error(f"✗ Failed to import MRS data for {participant_id}: {e.stderr}")
             failed_participants.append(participant_id)
-            
-            # If we extracted from archive and conversion failed, still clean up
-            if was_extracted and source_path.exists():
-                logger.info(f"Cleaning up extracted directory after failed conversion: {source_path.name}")
-                shutil.rmtree(source_path)
             continue
+
+        if len(candidates) > 1:
+            if session:
+                logger.info(
+                    f"Found {len(candidates)} matching MRS source candidates for {participant_id} "
+                    f"with session filter '{session}', processing all"
+                )
+            else:
+                logger.info(
+                    f"Autodiscovered {len(candidates)} MRS source candidates for {participant_id}, processing all"
+                )
+
+        participant_had_success = False
+        participant_had_failure = False
+
+        for candidate in candidates:
+            effective_session = session or candidate.session
+
+            if candidate.is_archive:
+                source_path, was_extracted = extract_archive_if_needed(
+                    mrs_dir,
+                    candidate.source_name,
+                    only_uncompressed=only_uncompressed,
+                    expected_source_path=candidate.source_path,
+                )
+                if source_path is None:
+                    logger.error(f"Failed to resolve archive source for {candidate.source_name}")
+                    participant_had_failure = True
+                    continue
+            else:
+                source_path = candidate.source_path
+                was_extracted = False
+
+            # Run spec2bids
+            logger.info(
+                f"Running spec2bids for {participant_id}"
+                + (f" (ses-{effective_session})" if effective_session else "")
+                + "..."
+            )
+
+            # Build spec2bids command
+            # Use the full path if we found it in the priority location, otherwise use the venv command
+            if spec2bids_path:
+                cmd = f"{spec2bids_path} -p {participant_id}"
+            else:
+                cmd = f"{venv_cmd}spec2bids -p {participant_id}"
+
+            if effective_session:
+                cmd += f" -s {effective_session}"
+            cmd += f" -o {rawdata_dir} -d {source_path} -c {config_file}"
+
+            try:
+                result = subprocess.run(
+                    cmd,
+                    shell=True,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    executable='/bin/bash'
+                )
+                logger.info(
+                    f"✓ Successfully imported MRS data for {participant_id}"
+                    + (f" (ses-{effective_session})" if effective_session else "")
+                )
+                if result.stdout:
+                    logger.debug(result.stdout)
+                participant_had_success = True
+
+                # Compress source data if requested (only after successful conversion)
+                if compress_source and not was_extracted:
+                    # Don't compress if we just extracted from an archive
+                    compressed_file, arcname = _build_archive_target(mrs_dir, source_path)
+                    if not compressed_file.exists():
+                        if create_verified_archive_with_arcname(source_path, compressed_file, arcname):
+                            # Archive verified successfully, safe to delete original
+                            logger.info(f"Deleting original directory after successful compression: {source_path.name}")
+                            shutil.rmtree(source_path)
+                            logger.info(f"✓ Deleted {source_path.name}")
+                        else:
+                            logger.warning(f"Archive creation/verification failed, keeping original directory: {source_path.name}")
+                    else:
+                        logger.info(f"Archive already exists: {compressed_file.name}")
+
+                # If we extracted from archive and conversion succeeded, clean up extracted directory
+                if was_extracted:
+                    logger.info(f"Cleaning up extracted directory: {source_path.name}")
+                    shutil.rmtree(source_path)
+
+            except subprocess.CalledProcessError as e:
+                logger.error(
+                    f"✗ Failed to import MRS data for {participant_id}"
+                    + (f" (ses-{effective_session})" if effective_session else "")
+                    + f": {e.stderr}"
+                )
+                participant_had_failure = True
+
+                # If we extracted from archive and conversion failed, still clean up
+                if was_extracted and source_path.exists():
+                    logger.info(f"Cleaning up extracted directory after failed conversion: {source_path.name}")
+                    shutil.rmtree(source_path)
+
+        if participant_had_success:
+            success_count += 1
+            successful_participants.append(participant_id)
+        elif participant_had_failure:
+            failed_participants.append(participant_id)
     
     # Summary
     logger.info(f"\n{'='*60}")
