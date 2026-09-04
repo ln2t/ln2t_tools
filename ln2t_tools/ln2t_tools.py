@@ -26,8 +26,7 @@ from ln2t_tools.utils.utils import (
     create_meld_config_json,
     create_meld_dataset_description,
     prepare_meld_input_symlinks,
-    download_meld_weights,
-    get_dataset_initials
+    download_meld_weights
 )
 from ln2t_tools.utils.demographics import (
     create_meld_demographics_from_participants,
@@ -58,11 +57,12 @@ from ln2t_tools.utils.defaults import (
     DEFAULT_RAWDATA,
     DEFAULT_DERIVATIVES,
     DEFAULT_CODE,
-    DEFAULT_SOURCEDATA,
     DEFAULT_FS_VERSION,
     DEFAULT_FASTSURFER_VERSION,
     DEFAULT_FMRIPREP_VERSION,
     DEFAULT_FMRIPREP_FS_VERSION,
+    DEFAULT_ASLPREP_VERSION,
+    DEFAULT_ASLPREP_FS_VERSION,
     DEFAULT_QSIPREP_VERSION,
     DEFAULT_QSIRECON_VERSION,
     DEFAULT_MELDGRAPH_VERSION,
@@ -76,8 +76,6 @@ try:
 except ImportError:
     # Backward-compat fallback for mixed installs with older defaults.py.
     DEFAULT_MRIQC_VERSION = "24.0.2"
-from ln2t_tools.import_data import import_dicom, import_mrs, pre_import_mrs, import_physio, pre_import_physio, import_meg
-from ln2t_tools.import_data.dicom import discover_participants_from_dicom_dir
 
 # Setup initial logging with colored formatter (will be reconfigured based on --verbosity)
 root_logger = logging.getLogger()
@@ -200,7 +198,7 @@ def handle_hpc_status(args):
             logger.info(f"No HPC jobs found for dataset: {args.dataset}")
             return
             
-    elif hasattr(args, 'tool') and getattr(args, 'tool', None) and args.tool != 'import':
+    elif hasattr(args, 'tool') and getattr(args, 'tool', None):
         # Filter by tool
         jobs_to_check = get_jobs_for_tool(args.tool)
         if not jobs_to_check:
@@ -312,580 +310,6 @@ def handle_hpc_status(args):
         logger.info("   ln2t_tools --hpc-status --hpc-username YOUR_USER --hpc-hostname YOUR_HPC")
 
 
-def handle_import(args):
-    """Handle import of source data to BIDS format.
-    
-    Parameters
-    ----------
-    args : argparse.Namespace
-        Parsed command line arguments
-    """
-    import subprocess
-    
-    # Display admin warning
-    logger.warning("="*70)
-    logger.warning("⚠️  ADMIN ONLY TOOL")
-    logger.warning("="*70)
-    logger.warning("This import tool requires:")
-    logger.warning("  - READ access to sourcedata directory")
-    logger.warning("  - WRITE access to rawdata directory")
-    logger.warning("")
-    logger.warning("Standard users should NOT use this tool.")
-    logger.warning("Imported data will be provided by administrators.")
-    logger.warning("="*70)
-    logger.warning("")
-    
-    # Validate required arguments
-    if not args.dataset:
-        logger.error("--dataset is required for import")
-        return
-    
-    # Note: --participant-label is optional for import
-    # If not provided, participants will be auto-discovered from the dicom directory
-    
-    # Setup directories
-    dataset = args.dataset
-    sourcedata_dir = Path(DEFAULT_SOURCEDATA) / f"{dataset}-sourcedata"
-    rawdata_dir = Path(DEFAULT_RAWDATA) / f"{dataset}-rawdata"
-    
-    # Resolve symlinks
-    sourcedata_dir = sourcedata_dir.resolve()
-    rawdata_dir = rawdata_dir.resolve()
-    
-    # Check sourcedata exists
-    if not sourcedata_dir.exists():
-        logger.error(f"Sourcedata directory not found: {sourcedata_dir}")
-        logger.info(f"Expected location: {DEFAULT_SOURCEDATA}/{dataset}-sourcedata")
-        return
-    
-    logger.info(f"Importing data for dataset: {dataset}")
-    logger.info(f"Source: {sourcedata_dir}")
-    logger.info(f"Target: {rawdata_dir}")
-    logger.debug(f"PATHS CONFIG - DEFAULT_SOURCEDATA: {DEFAULT_SOURCEDATA}")
-    logger.debug(f"PATHS CONFIG - DEFAULT_RAWDATA: {DEFAULT_RAWDATA}")
-    logger.debug(f"PATHS CONFIG - DEFAULT_DERIVATIVES: {DEFAULT_DERIVATIVES}")
-    if args.participant_label:
-        logger.info(f"Participants: {', '.join(args.participant_label)}")
-    else:
-        logger.info("Participants: auto-discover from dicom directory")
-    if getattr(args, 'session', None):
-        logger.info(f"Session: {args.session}")
-    
-    # Get apptainer directory
-    apptainer_dir = Path(getattr(args, 'apptainer_dir', '/opt/apptainer'))
-    
-    # Get virtual environment path
-    venv_path = getattr(args, 'import_env', None)
-    if venv_path:
-        venv_path = Path(venv_path).resolve()
-    
-    # Check for conflicting options
-    if getattr(args, 'full', False) and getattr(args, 'pre_import', False):
-        logger.error("Cannot use both --full and --pre-import together")
-        logger.info("--full runs pre-import automatically, --pre-import runs only pre-import step")
-        return
-    
-    # Handle --full for chaining pre-import and import for MRS/physio
-    if getattr(args, 'full', False):
-        # Auto-infer ds_initials from dataset name
-        ds_initials = get_dataset_initials(dataset)
-        if not ds_initials:
-            logger.error(f"Could not infer dataset initials from '{dataset}'")
-            logger.error("Dataset name should follow pattern: YYYY-Name_Parts-hexhash")
-            return
-        
-        # Auto-discover participants from DICOM directory if not specified
-        participant_labels = args.participant_label
-        if not participant_labels:
-            dicom_dir = sourcedata_dir / "dicom"
-            if dicom_dir.exists():
-                logger.info("Auto-discovering participants from DICOM directory...")
-                participant_labels = discover_participants_from_dicom_dir(
-                    dicom_dir, ds_initials, 
-                    only_uncompressed=getattr(args, 'only_uncompressed', False)
-                )
-                
-                if not participant_labels:
-                    logger.error(f"No participants found in {dicom_dir} matching pattern {ds_initials}*")
-                    return
-                
-                logger.info(f"Discovered {len(participant_labels)} participants: {participant_labels}")
-            else:
-                logger.error(f"DICOM directory not found: {dicom_dir}")
-                logger.error("Cannot auto-discover participants without DICOM data")
-                return
-        
-        # Override the participant_labels in args for use in import functions
-        args.participant_label = participant_labels
-    
-    # Handle --pre-import for MRS or physio data
-    if getattr(args, 'pre_import', False):
-        datatype_arg = getattr(args, 'datatype', None)
-        
-        # Require explicit datatype for pre-import
-        if datatype_arg not in ['mrs', 'physio']:
-            logger.error("--pre-import requires --datatype to be 'mrs' or 'physio'")
-            logger.info("Example: ln2t_tools import --dataset DATASET --pre-import --datatype mrs")
-            logger.info("Example: ln2t_tools import --dataset DATASET --pre-import --datatype physio")
-            return
-        
-        # Auto-infer ds_initials from dataset name
-        ds_initials = get_dataset_initials(dataset)
-        if not ds_initials:
-            logger.error(f"Could not infer dataset initials from '{dataset}'")
-            logger.error("Dataset name should follow pattern: YYYY-Name_Parts-hexhash")
-            return
-        
-        # For pre-import, auto-discover participants from DICOM directory if not specified
-        participant_labels = args.participant_label
-        if not participant_labels:
-            dicom_dir = sourcedata_dir / "dicom"
-            if not dicom_dir.exists():
-                logger.error(f"DICOM directory not found: {dicom_dir}")
-                logger.error("Cannot auto-discover participants without DICOM data")
-                return
-            
-            logger.info("Auto-discovering participants from DICOM directory...")
-            participant_labels = discover_participants_from_dicom_dir(dicom_dir, ds_initials)
-            
-            if not participant_labels:
-                logger.error(f"No participants found in {dicom_dir} matching pattern {ds_initials}*")
-                return
-            
-            logger.info(f"Discovered {len(participant_labels)} participants: {participant_labels}")
-        
-        if datatype_arg == 'mrs':
-            logger.info(f"\n{'='*60}")
-            logger.info("MRS PRE-IMPORT: Gathering P-files from scanner backup")
-            logger.info(f"{'='*60}")
-            logger.info(f"Using dataset initials: {ds_initials}")
-            
-            pre_import_success = pre_import_mrs(
-                dataset=dataset,
-                participant_labels=participant_labels,
-                sourcedata_dir=sourcedata_dir,
-                ds_initials=ds_initials,
-                session=getattr(args, 'session', None),
-                mrraw_dir=getattr(args, 'mrraw_dir', None),
-                tmp_dir=getattr(args, 'mrs_tmp_dir', None),
-                tolerance_hours=getattr(args, 'pre_import_tolerance_hours', None) or 1.0,
-                dry_run=getattr(args, 'dry_run', False),
-                only_uncompressed=getattr(args, 'only_uncompressed', False)
-            )
-            
-            if pre_import_success:
-                logger.info("✓ MRS pre-import completed successfully")
-                
-                # Print sample command to run the actual import
-                logger.info(f"\n{'='*60}")
-                logger.info("To run the MRS BIDS conversion, use:")
-                logger.info(f"{'='*60}")
-                
-                cmd_parts = ["ln2t_tools import"]
-                cmd_parts.append(f"--dataset {dataset}")
-                cmd_parts.append("--datatype mrs")
-                if getattr(args, 'session', None):
-                    cmd_parts.append(f"--session {args.session}")
-                
-                logger.info(f"\n  {' '.join(cmd_parts)}\n")
-            else:
-                logger.error("✗ MRS pre-import failed")
-        
-        elif datatype_arg == 'physio':
-            logger.info(f"\n{'='*60}")
-            logger.info("PHYSIO PRE-IMPORT: Gathering physio files from scanner backup")
-            logger.info(f"{'='*60}")
-            logger.info(f"Using dataset initials: {ds_initials}")
-            
-            pre_import_success = pre_import_physio(
-                dataset=dataset,
-                participant_labels=participant_labels,
-                sourcedata_dir=sourcedata_dir,
-                ds_initials=ds_initials,
-                session=getattr(args, 'session', None),
-                backup_dir=getattr(args, 'physio_backup_dir', None),
-                tolerance_hours=getattr(args, 'pre_import_tolerance_hours', None) or 1.0,
-                dry_run=getattr(args, 'dry_run', False),
-                physio_config=getattr(args, 'physio_config', None),
-                only_uncompressed=getattr(args, 'only_uncompressed', False)
-            )
-            
-            if pre_import_success:
-                logger.info("✓ Physio pre-import completed successfully")
-                
-                # Print sample command to run the actual import
-                logger.info(f"\n{'='*60}")
-                logger.info("To run the physio BIDS conversion, use:")
-                logger.info(f"{'='*60}")
-                
-                cmd_parts = ["ln2t_tools import"]
-                cmd_parts.append(f"--dataset {dataset}")
-                cmd_parts.append("--datatype physio")
-                if getattr(args, 'session', None):
-                    cmd_parts.append(f"--session {args.session}")
-                
-                logger.info(f"\n  {' '.join(cmd_parts)}\n")
-            else:
-                logger.error("✗ Physio pre-import failed")
-        
-        # Always exit after pre-import (don't automatically proceed with import)
-        return
-    
-    # Determine which datatypes to import
-    datatype_arg = getattr(args, 'datatype', 'all')
-
-    # In default mode (datatype=all), gate optional datatypes by presence of
-    # required config files in sourcedata/configs.
-    config_dir = sourcedata_dir / "configs"
-    has_mrs_config = (config_dir / "spec2bids.json").exists()
-    has_physio_config = (config_dir / "physio.json").exists()
-    has_meg_config = (config_dir / "meg2bids.json").exists()
-
-    import_skip_reasons = {}
-
-    if datatype_arg == 'all':
-        datatypes = ['dicom']
-
-        if has_mrs_config:
-            datatypes.append('mrs')
-        else:
-            import_skip_reasons['mrs'] = "configs/spec2bids.json not found"
-
-        if has_physio_config:
-            datatypes.append('physio')
-        else:
-            import_skip_reasons['physio'] = "configs/physio.json not found"
-
-        if has_meg_config:
-            datatypes.append('meg')
-        else:
-            import_skip_reasons['meg'] = "configs/meg2bids.json not found"
-
-        logger.info("Default import mode (datatype=all): config-based datatype selection")
-        logger.info(f"  MRS enabled: {'yes' if has_mrs_config else 'no'}")
-        logger.info(f"  PHYSIO enabled: {'yes' if has_physio_config else 'no'}")
-        logger.info(f"  MEG enabled: {'yes' if has_meg_config else 'no'}")
-
-        if not has_physio_config:
-            logger.info("  Hint: expected physio config file is configs/physio.json")
-    else:
-        datatypes = [datatype_arg]
-    
-    import_success = {'dicom': False, 'mrs': False, 'physio': False, 'meg': False}
-    
-    # Check if overwrite is enabled
-    overwrite = getattr(args, 'overwrite', False)
-    
-    # Track successfully processed participants from DICOM import 
-    # (used for --full --only-uncompressed to maintain consistent participant list across steps)
-    dicom_processed_participants = None
-    
-    for datatype in datatypes:
-        logger.info(f"\n{'='*60}")
-        logger.info(f"Processing {datatype.upper()} data")
-        logger.info(f"{'='*60}")
-        
-        if datatype == 'dicom':
-            # Check if dicom directory exists
-            if not (sourcedata_dir / "dicom").exists():
-                logger.info(f"No dicom directory found in {sourcedata_dir}, skipping")
-                continue
-            
-            # Compress source by default, unless --skip-source-compression is set
-            compress_source = not getattr(args, 'skip_source_compression', False)
-            
-            import_success_status, dicom_processed_participants = import_dicom(
-                dataset=dataset,
-                participant_labels=args.participant_label,
-                sourcedata_dir=sourcedata_dir,
-                rawdata_dir=rawdata_dir,
-                ds_initials=get_dataset_initials(dataset),
-                session=getattr(args, 'session', None),
-                compress_source=compress_source,
-                deface=getattr(args, 'deface', False),
-                venv_path=venv_path,
-                keep_tmp_files=getattr(args, 'keep_tmp_files', False),
-                overwrite=overwrite,
-                only_uncompressed=getattr(args, 'only_uncompressed', False)
-            )
-            import_success['dicom'] = import_success_status
-        
-        elif datatype == 'mrs':
-            # Determine which participant list to use for this step
-            # When --full and --only-uncompressed are used, use the fixed list from DICOM import
-            # to ensure consistency across all steps
-            mrs_participant_labels = args.participant_label
-            if getattr(args, 'full', False) and getattr(args, 'only_uncompressed', False) and dicom_processed_participants is not None:
-                mrs_participant_labels = dicom_processed_participants
-                if mrs_participant_labels:
-                    logger.info(f"Using {len(mrs_participant_labels)} participants from DICOM import: {mrs_participant_labels}")
-                else:
-                    logger.info("No participants were successfully processed in DICOM import, skipping MRS")
-                    continue
-
-            # In default mode, auto pre-import needs concrete participant labels.
-            # Prefer participants processed by DICOM import; otherwise discover from DICOM.
-            if datatype_arg == 'all' and not mrs_participant_labels:
-                if dicom_processed_participants is not None:
-                    mrs_participant_labels = dicom_processed_participants
-                    if mrs_participant_labels:
-                        logger.info(f"Using {len(mrs_participant_labels)} participants from DICOM import for MRS: {mrs_participant_labels}")
-                    else:
-                        logger.info("No participants were successfully processed in DICOM import, skipping MRS")
-                        import_skip_reasons['mrs'] = "no participants available after DICOM import"
-                        continue
-                else:
-                    dicom_dir = sourcedata_dir / "dicom"
-                    ds_initials = get_dataset_initials(dataset)
-                    if not dicom_dir.exists() or not ds_initials:
-                        logger.info("Cannot auto-discover participants for MRS pre-import (missing DICOM directory or dataset initials)")
-                        import_skip_reasons['mrs'] = "cannot auto-discover participants from DICOM"
-                        continue
-                    mrs_participant_labels = discover_participants_from_dicom_dir(
-                        dicom_dir,
-                        ds_initials,
-                        only_uncompressed=getattr(args, 'only_uncompressed', False)
-                    )
-                    if not mrs_participant_labels:
-                        logger.info("No participants discovered for MRS pre-import, skipping")
-                        import_skip_reasons['mrs'] = "no participants discovered from DICOM"
-                        continue
-            
-            # In default mode (datatype=all), run MRS pre-import automatically when
-            # MRS is config-enabled. --full also runs this pre-import explicitly.
-            run_mrs_pre_import = getattr(args, 'full', False) or datatype_arg == 'all'
-
-            if run_mrs_pre_import:
-                logger.info(f"\n{'='*60}")
-                logger.info("MRS PRE-IMPORT: Gathering P-files from scanner backup")
-                logger.info(f"{'='*60}")
-                logger.info(f"Using dataset initials: {get_dataset_initials(dataset)}")
-                
-                pre_import_success = pre_import_mrs(
-                    dataset=dataset,
-                    participant_labels=mrs_participant_labels,
-                    sourcedata_dir=sourcedata_dir,
-                    ds_initials=get_dataset_initials(dataset),
-                    session=getattr(args, 'session', None),
-                    mrraw_dir=getattr(args, 'mrraw_dir', None),
-                    tmp_dir=getattr(args, 'mrs_tmp_dir', None),
-                    tolerance_hours=getattr(args, 'pre_import_tolerance_hours', None) or 1.0,
-                    dry_run=getattr(args, 'dry_run', False),
-                    only_uncompressed=getattr(args, 'only_uncompressed', False)
-                )
-                
-                if not pre_import_success:
-                    logger.error("✗ MRS pre-import failed, skipping MRS import")
-                    import_skip_reasons['mrs'] = "MRS pre-import failed"
-                    continue
-                
-                logger.info("✓ MRS pre-import completed successfully")
-
-            # Check if mrs or pfiles directory exists
-            if not (sourcedata_dir / "mrs").exists() and not (sourcedata_dir / "pfiles").exists():
-                logger.info(f"No mrs/pfiles directory found in {sourcedata_dir}, skipping")
-                import_skip_reasons['mrs'] = "no mrs or pfiles directory found"
-                continue
-            
-            # Compress source by default, unless --skip-source-compression is set
-            compress_source = not getattr(args, 'skip_source_compression', False)
-            
-            import_success_status, mrs_processed_participants = import_mrs(
-                dataset=dataset,
-                participant_labels=mrs_participant_labels,
-                sourcedata_dir=sourcedata_dir,
-                rawdata_dir=rawdata_dir,
-                ds_initials=get_dataset_initials(dataset),
-                session=getattr(args, 'session', None),
-                compress_source=compress_source,
-                venv_path=venv_path,
-                overwrite=overwrite,
-                only_uncompressed=getattr(args, 'only_uncompressed', False)
-            )
-            import_success['mrs'] = import_success_status
-        
-        elif datatype == 'physio':
-            # Determine which participant list to use for this step
-            # When --full and --only-uncompressed are used, use the fixed list from DICOM import
-            # to ensure consistency across all steps
-            physio_participant_labels = args.participant_label
-            if getattr(args, 'full', False) and getattr(args, 'only_uncompressed', False) and dicom_processed_participants is not None:
-                physio_participant_labels = dicom_processed_participants
-                if physio_participant_labels:
-                    logger.info(f"Using {len(physio_participant_labels)} participants from DICOM import: {physio_participant_labels}")
-                else:
-                    logger.info("No participants were successfully processed in DICOM import, skipping physio")
-                    continue
-
-            # In default mode, auto pre-import needs concrete participant labels.
-            # Prefer participants processed by DICOM import; otherwise discover from DICOM.
-            if datatype_arg == 'all' and not physio_participant_labels:
-                if dicom_processed_participants is not None:
-                    physio_participant_labels = dicom_processed_participants
-                    if physio_participant_labels:
-                        logger.info(f"Using {len(physio_participant_labels)} participants from DICOM import for physio: {physio_participant_labels}")
-                    else:
-                        logger.info("No participants were successfully processed in DICOM import, skipping physio")
-                        import_skip_reasons['physio'] = "no participants available after DICOM import"
-                        continue
-                else:
-                    dicom_dir = sourcedata_dir / "dicom"
-                    ds_initials = get_dataset_initials(dataset)
-                    if not dicom_dir.exists() or not ds_initials:
-                        logger.info("Cannot auto-discover participants for physio pre-import (missing DICOM directory or dataset initials)")
-                        import_skip_reasons['physio'] = "cannot auto-discover participants from DICOM"
-                        continue
-                    physio_participant_labels = discover_participants_from_dicom_dir(
-                        dicom_dir,
-                        ds_initials,
-                        only_uncompressed=getattr(args, 'only_uncompressed', False)
-                    )
-                    if not physio_participant_labels:
-                        logger.info("No participants discovered for physio pre-import, skipping")
-                        import_skip_reasons['physio'] = "no participants discovered from DICOM"
-                        continue
-            
-            # In default mode (datatype=all), run physio pre-import automatically when
-            # physio is config-enabled. --full also runs this pre-import explicitly.
-            run_physio_pre_import = getattr(args, 'full', False) or datatype_arg == 'all'
-
-            if run_physio_pre_import:
-                logger.info(f"\n{'='*60}")
-                logger.info("PHYSIO PRE-IMPORT: Gathering physio files from scanner backup")
-                logger.info(f"{'='*60}")
-                logger.info(f"Using dataset initials: {get_dataset_initials(dataset)}")
-                
-                pre_import_success = pre_import_physio(
-                    dataset=dataset,
-                    participant_labels=physio_participant_labels,
-                    sourcedata_dir=sourcedata_dir,
-                    ds_initials=get_dataset_initials(dataset),
-                    session=getattr(args, 'session', None),
-                    backup_dir=getattr(args, 'physio_backup_dir', None),
-                    tolerance_hours=getattr(args, 'pre_import_tolerance_hours', None) or 1.0,
-                    dry_run=getattr(args, 'dry_run', False),
-                    physio_config=getattr(args, 'physio_config', None),
-                    only_uncompressed=getattr(args, 'only_uncompressed', False)
-                )
-                
-                if not pre_import_success:
-                    logger.error("✗ Physio pre-import failed, skipping physio import")
-                    import_skip_reasons['physio'] = "physio pre-import failed"
-                    continue
-                
-                logger.info("✓ Physio pre-import completed successfully")
-
-            # Check if physio directory exists
-            if not (sourcedata_dir / "physio").exists():
-                logger.info(f"No physio directory found in {sourcedata_dir}, skipping")
-                import_skip_reasons['physio'] = "no physio directory found"
-                continue
-            
-            # Compress source by default, unless --skip-source-compression is set
-            compress_source = not getattr(args, 'skip_source_compression', False)
-            
-            import_success_status, physio_processed_participants = import_physio(
-                dataset=dataset,
-                participant_labels=physio_participant_labels,
-                sourcedata_dir=sourcedata_dir,
-                rawdata_dir=rawdata_dir,
-                ds_initials=get_dataset_initials(dataset),
-                session=getattr(args, 'session', None),
-                compress_source=compress_source,
-                use_phys2bids=getattr(args, 'phys2bids', False),
-                physio_config=getattr(args, 'physio_config', None),
-                apptainer_dir=apptainer_dir,
-                matching_tolerance_sec=getattr(args, 'matching_tolerance_sec', None),
-                overwrite=overwrite,
-                only_uncompressed=getattr(args, 'only_uncompressed', False)
-            )
-            import_success['physio'] = import_success_status
-        
-        elif datatype == 'meg':
-            # Check if meg directory exists
-            if not (sourcedata_dir / "meg").exists():
-                logger.info(f"No meg directory found in {sourcedata_dir}, skipping")
-                import_skip_reasons['meg'] = "no meg directory found"
-                continue
-            
-            # Get derivatives directory
-            derivatives_dir = DEFAULT_DERIVATIVES / f"{dataset}-derivatives"
-            
-            import_success['meg'] = import_meg(
-                dataset=dataset,
-                participant_labels=args.participant_label,
-                sourcedata_dir=sourcedata_dir,
-                rawdata_dir=rawdata_dir,
-                derivatives_dir=derivatives_dir,
-                ds_initials=get_dataset_initials(dataset),
-                session=getattr(args, 'session', None),
-                overwrite=overwrite
-            )
-    
-    # Final summary
-    logger.info(f"\n{'='*60}")
-    logger.info("IMPORT SUMMARY")
-    logger.info(f"{'='*60}")
-    logger.info(f"Dataset: {dataset}")
-    if args.participant_label:
-        logger.info(f"Participants: {len(args.participant_label)}")
-    else:
-        logger.info("Participants: auto-discovered")
-    
-    for dtype in ['dicom', 'mrs', 'physio', 'meg']:
-        should_report = dtype in datatypes or dtype in import_skip_reasons
-        if should_report:
-            if import_success[dtype]:
-                status = "✓ SUCCESS"
-            elif dtype in import_skip_reasons:
-                status = f"- SKIPPED ({import_skip_reasons[dtype]})"
-            else:
-                status = "✗ FAILED/SKIPPED"
-            logger.info(f"  {dtype.upper()}: {status}")
-    
-    logger.info(f"{'='*60}\n")
-    
-    # Show tree of imported data (only if participants were specified)
-    if args.participant_label:
-        logger.info("Validating imported data structure...")
-        validation_failed = False
-        for participant in args.participant_label:
-            participant_id = participant.replace('sub-', '')
-            subj_dir = rawdata_dir / f"sub-{participant_id}"
-            if subj_dir.exists():
-                # Try to run tree command
-                try:
-                    result = subprocess.run(
-                        ['tree', str(subj_dir)],
-                        capture_output=True,
-                        text=True,
-                        timeout=10
-                    )
-                    if result.returncode == 0:
-                        logger.info(f"\n{result.stdout}")
-                    else:
-                        # Fallback: list directories
-                        logger.info(f"\nStructure for sub-{participant_id}:")
-                        for item in sorted(subj_dir.rglob("*")):
-                            if item.is_file():
-                                logger.info(f"  {item.relative_to(rawdata_dir)}")
-                except (FileNotFoundError, subprocess.TimeoutExpired):
-                    # tree command not available, just list top-level
-                    logger.info(f"\nsub-{participant_id}:")
-                    for item in sorted(subj_dir.iterdir()):
-                        logger.info(f"  {item.name}")
-            else:
-                logger.error(f"Subject directory not created: {subj_dir}")
-                validation_failed = True
-        
-        if validation_failed:
-            logger.error("\n" + "="*70)
-            logger.error("VALIDATION FAILED: Expected subject directories were not created.")
-            logger.error("This usually indicates an issue with the conversion tool (e.g., dcm2bids).")
-            logger.error("Check the detailed logs above for error messages from the conversion tool.")
-            logger.error("="*70)
-
-
 def setup_directories(args) -> tuple[Path, Path, Path]:
     """Setup and validate directory structure for processing.
     
@@ -926,6 +350,7 @@ def setup_directories(args) -> tuple[Path, Path, Path]:
     version = (DEFAULT_FS_VERSION if args.tool == 'freesurfer' 
               else DEFAULT_FASTSURFER_VERSION if args.tool == 'fastsurfer'
               else DEFAULT_FMRIPREP_VERSION if args.tool == 'fmriprep'
+              else DEFAULT_ASLPREP_VERSION if args.tool == 'aslprep'
               else DEFAULT_QSIPREP_VERSION if args.tool == 'qsiprep'
               else DEFAULT_QSIRECON_VERSION if args.tool == 'qsirecon'
               else DEFAULT_MELDGRAPH_VERSION if args.tool == 'meld_graph'
@@ -1375,6 +800,115 @@ def process_fmriprep_subject(
             tool_args=tool_args
         )
         launch_and_check(apptainer_cmd, "fMRIPrep", participant_desc)
+
+    return True
+
+def process_aslprep_subject(
+    layout: BIDSLayout,
+    participant_label: str,
+    args,
+    dataset_rawdata: Path,
+    dataset_derivatives: Path,
+    apptainer_img: str,
+    dataset_code: Optional[Path] = None
+) -> bool:
+    """Process a single subject with ASLPrep.
+
+    Mirrors the fMRIPrep processing logic: reuses pre-computed FreeSurfer
+    outputs when available (with fallback across sessions), and requires
+    them by default unless --aslprep-reconall is passed. Also mirrors
+    QSIRecon by binding the dataset code directory at /code so custom
+    config files (e.g. BIDS filter files) can be referenced via --tool-args.
+    """
+    t1w_files = layout.get(
+        subject=participant_label,
+        scope="raw",
+        suffix="T1w",
+        extension=".nii.gz",
+        return_type="filename"
+    )
+
+    if not t1w_files:
+        logger.warning(f"No T1w images found for participant {participant_label}")
+        return False
+
+    asl_files = layout.get(
+        subject=participant_label,
+        scope="raw",
+        suffix="asl",
+        extension=".nii.gz",
+        return_type="filename"
+    )
+
+    if not asl_files:
+        logger.warning(f"No ASL data found for participant {participant_label}")
+        return False
+
+    # Check for existing FreeSurfer output with fallback for multi-session datasets
+    entities = layout.parse_file_entities(t1w_files[0])
+    fs_version = getattr(args, 'fs_version', None) or DEFAULT_ASLPREP_FS_VERSION
+    fs_output_dir, fallback_warning = get_freesurfer_output_with_fallback(
+        derivatives_dir=dataset_derivatives,
+        participant_label=participant_label,
+        version=fs_version,
+        requested_session=entities.get('session'),
+        run=entities.get('run')
+    )
+
+    if fallback_warning:
+        logger.warning(fallback_warning)
+
+    output_subdir = build_bids_subdir(participant_label)
+    output_participant_dir = dataset_derivatives / (
+        args.output_label or
+        f"aslprep_{args.version or DEFAULT_ASLPREP_VERSION}"
+    ) / output_subdir
+
+    if output_participant_dir.exists() and getattr(args, 'skip_existing', False):
+        logger.info(f"Output exists, skipping: {output_participant_dir}")
+        return True
+
+    # ASLPrep requires pre-computed FreeSurfer outputs by default
+    # Users can override with --aslprep-reconall to allow ASLPrep to run FreeSurfer
+    allow_fs_reconall = getattr(args, 'aslprep_reconall', False)
+
+    fs_subject_dir = None
+    if fs_output_dir:
+        logger.info(f"Using existing FreeSurfer output: {fs_output_dir}")
+        fs_subject_dir = fs_output_dir
+    elif allow_fs_reconall:
+        logger.info("No existing FreeSurfer output found, but --aslprep-reconall enabled, will allow ASLPrep to run reconstruction")
+    else:
+        logger.error(
+            f"No FreeSurfer output found for participant {participant_label}. "
+            f"ASLPrep now requires pre-computed FreeSurfer outputs by default. "
+            f"Either run FreeSurfer first with 'ln2t_tools freesurfer' or use "
+            f"'--aslprep-reconall' to allow ASLPrep to run FreeSurfer reconstruction."
+        )
+        return False
+
+    # Build and launch ASLPrep command.
+    # Tool-specific options (--output-spaces, --nprocs, etc.) are passed via --tool-args.
+    output_dir = dataset_derivatives / (args.output_label or f"aslprep_{args.version or DEFAULT_ASLPREP_VERSION}")
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    tool_args = (getattr(args, 'tool_args', '') or '').strip()
+
+    logger.info(f"Running ASLPrep for participant {participant_label}")
+
+    apptainer_cmd = build_apptainer_cmd(
+        tool="aslprep",
+        fs_license=args.fs_license,
+        rawdata=str(dataset_rawdata),
+        derivatives=str(output_dir),
+        participant_label=participant_label,
+        apptainer_img=apptainer_img,
+        fs_subject_dir=str(fs_subject_dir) if fs_subject_dir else None,
+        allow_fs_reconall=allow_fs_reconall,
+        dataset_code=str(dataset_code) if dataset_code else None,
+        tool_args=tool_args
+    )
+    launch_and_check(apptainer_cmd, "ASLPrep", participant_label)
 
     return True
 
@@ -2041,11 +1575,6 @@ def main(args=None) -> None:
             handle_hpc_status(args)
             return
 
-        # Handle import tool separately (doesn't follow the same pattern as processing tools)
-        if hasattr(args, 'tool') and args.tool == 'import':
-            handle_import(args)
-            return
-
         # Require both --dataset and a tool for processing
         if not args.dataset:
             logger.error("--dataset is required. Please specify a dataset to process.")
@@ -2320,7 +1849,7 @@ def main(args=None) -> None:
 
                 # Process each tool for this dataset
                 for tool, version in tools_to_run.items():
-                    if tool not in ["freesurfer", "fastsurfer", "fmriprep", "qsiprep", "qsirecon", "meld_graph", "cvrmap", "bids_validator", "mri2print", "mriqc"]:
+                    if tool not in ["freesurfer", "fastsurfer", "fmriprep", "aslprep", "qsiprep", "qsirecon", "meld_graph", "cvrmap", "bids_validator", "mri2print", "mriqc"]:
                         logger.warning(f"Unsupported tool {tool} for dataset {dataset}, skipping")
                         continue
                     
@@ -2514,6 +2043,16 @@ def main(args=None) -> None:
                                         args=args,
                                         dataset_rawdata=dataset_rawdata,
                                         dataset_derivatives=dataset_derivatives,
+                                        apptainer_img=apptainer_img
+                                    )
+                                elif tool == "aslprep":
+                                    processed = process_aslprep_subject(
+                                        layout=layout,
+                                        participant_label=participant_label,
+                                        args=args,
+                                        dataset_rawdata=dataset_rawdata,
+                                        dataset_derivatives=dataset_derivatives,
+                                        dataset_code=dataset_code,
                                         apptainer_img=apptainer_img
                                     )
                                 elif tool == "qsiprep":
