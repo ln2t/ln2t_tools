@@ -161,6 +161,7 @@ ln2t_tools freesurfer --dataset <dataset_name> \
 
 - **FreeSurfer** - `freesurfer`: Cortical reconstruction and surface-based analysis
 - **fMRIPrep** - `fmriprep`: Functional MRI preprocessing
+- **ASLPrep** - `aslprep`: Arterial spin labeling (ASL) preprocessing and CBF computation
 - **QSIPrep** - `qsiprep`: Diffusion MRI preprocessing
 - **QSIRecon** - `qsirecon`: Diffusion MRI reconstruction
 - **MELD Graph** - `meld_graph`: Lesion detection

@@ -28,6 +28,7 @@ from ln2t_tools.utils.defaults import (
     LOCKFILE_DIR,
     LOCKFILE_GROUP,
     DEFAULT_FMRIPREP_WORKDIR,
+    DEFAULT_ASLPREP_WORKDIR,
 )
 
 logger = logging.getLogger(__name__)
@@ -411,6 +412,9 @@ def ensure_image_exists(
         docker_repo = f"{tool_owner}/{tool}"
     elif tool == "fmriprep":
         tool_owner = "nipreps"
+        docker_repo = f"{tool_owner}/{tool}"
+    elif tool == "aslprep":
+        tool_owner = "pennlinc"
         docker_repo = f"{tool_owner}/{tool}"
     elif tool == "qsiprep":
         tool_owner = "pennlinc"
@@ -857,7 +861,84 @@ def build_apptainer_cmd(tool: str, **options) -> str:
         if tool_args:
             cmd += f" {tool_args}"
         return cmd
-        
+
+    elif tool == "aslprep":
+        if "fs_license" not in options:
+            raise ValueError("FreeSurfer license file path is required")
+
+        participant_label = options.get('participant_label', 'unknown')
+
+        # Work dir and FreeSurfer staging MUST be on local (non-NFS) storage,
+        # for the same reasons documented in the fMRIPrep branch above.
+        derivatives_root = Path(options['derivatives'])
+        work_root = Path(os.environ.get('LN2T_ASLPREP_WORKDIR',
+                        str(DEFAULT_ASLPREP_WORKDIR)))
+        templateflow_root = Path(os.environ.get('LN2T_TEMPLATEFLOW_DIR',
+                                                 str(derivatives_root / '.templateflow')))
+
+        subject_root = work_root / f"sub-{participant_label}"
+        work_dir_host = subject_root / "work"
+        fsdir_staging = subject_root / "fsdir_staging"
+        tmp = subject_root / "tmp"
+        work_dir_host.mkdir(parents=True, exist_ok=True)
+        fsdir_staging.mkdir(parents=True, exist_ok=True)
+        templateflow_root.mkdir(parents=True, exist_ok=True)
+        tmp.mkdir(parents=True, exist_ok=True)
+
+        bindings = [
+            f"-B {options['fs_license']}:/opt/freesurfer/license.txt:ro",
+            f"-B {options['rawdata']}:/data:ro",
+            f"-B {options['derivatives']}:/out",
+            f"-B {work_dir_host}:/work",
+            f"-B {templateflow_root}:/templateflow",
+            f"-B {tmp}:/tmp"
+        ]
+
+        # Bind the dataset code directory at /code so custom config files
+        # (e.g. --bids-filter-file) can be referenced via --tool-args, mirroring QSIRecon.
+        dataset_code = options.get('dataset_code')
+        if dataset_code:
+            bindings.append(f"-B {dataset_code}:/code:ro")
+
+        env_flags = (
+            "--env FS_LICENSE=/opt/freesurfer/license.txt "
+            "--env TEMPLATEFLOW_HOME=/templateflow "
+            "--env XDG_CACHE_HOME=/work/.cache"
+        )
+
+        # Stage a writable copy of the FreeSurfer subject tree, same rationale
+        # as fMRIPrep: ASLPrep's fsdir handling copies/writes into SUBJECTS_DIR.
+        fs_args = ""
+        fs_subject_dir = options.get('fs_subject_dir')
+        if fs_subject_dir:
+            staged_subject = fsdir_staging / f"sub-{participant_label}"
+            if fsdir_staging.exists():
+                shutil.rmtree(fsdir_staging)
+            fsdir_staging.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(fs_subject_dir, staged_subject)
+            logger.info(f"Staged writable FreeSurfer tree: {staged_subject}")
+            bindings.append(f"-B {fsdir_staging}:/fsdir")
+            env_flags += " --env SUBJECTS_DIR=/fsdir"
+            fs_args = " --fs-subjects-dir /fsdir"
+        elif not options.get('allow_fs_reconall', False):
+            fs_args = " --fs-no-reconall"
+
+        cmd = (
+            f"apptainer run --cleanenv --containall --writable-tmpfs "
+            f"{' '.join(bindings)} "
+            f"{env_flags} "
+            f"{options['apptainer_img']} "
+            f"/data /out participant "
+            f"--participant-label {options['participant_label']} "
+            f"--fs-license-file /opt/freesurfer/license.txt "
+            f"--work-dir /work "
+            f"--clean-workdir "
+            f"--skip-bids-validation{fs_args}"
+        )
+        if tool_args:
+            cmd += f" {tool_args}"
+        return cmd
+
     elif tool == "qsiprep":
         if "fs_license" not in options:
             raise ValueError("FreeSurfer license file path is required")

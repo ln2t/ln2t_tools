@@ -6,6 +6,7 @@ MAX_PARALLEL_INSTANCES = 10
 LOCKFILE_DIR = Path("/tmp/ln2t_tools_locks")
 LOCKFILE_GROUP = "ln2t-members"
 DEFAULT_FMRIPREP_WORKDIR = Path.home() / Path(".tmp") / Path("ln2t_fmriprep_work")
+DEFAULT_ASLPREP_WORKDIR = Path.home() / Path(".tmp") / Path("ln2t_aslprep_work")
 
 # Default directories
 DEFAULT_RAWDATA = Path.home() / Path("rawdata")
@@ -18,6 +19,8 @@ DEFAULT_FS_VERSION = "7.3.2"
 DEFAULT_FASTSURFER_VERSION = "cuda-v2.4.2"  # Full Docker tag for reproducibility
 DEFAULT_FMRIPREP_VERSION = "25.1.4"
 DEFAULT_FMRIPREP_FS_VERSION = "7.3.2"  # fMRIPrep uses FreeSurfer 7.3.2
+DEFAULT_ASLPREP_VERSION = "26.0.3"
+DEFAULT_ASLPREP_FS_VERSION = "7.3.2"  # ASLPrep uses FreeSurfer 7.3.2
 DEFAULT_QSIPREP_VERSION = "1.1.1"
 DEFAULT_QSIRECON_VERSION = "1.1.1"
 DEFAULT_MELDGRAPH_VERSION = "v2.2.3"

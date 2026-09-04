@@ -61,6 +61,8 @@ from ln2t_tools.utils.defaults import (
     DEFAULT_FASTSURFER_VERSION,
     DEFAULT_FMRIPREP_VERSION,
     DEFAULT_FMRIPREP_FS_VERSION,
+    DEFAULT_ASLPREP_VERSION,
+    DEFAULT_ASLPREP_FS_VERSION,
     DEFAULT_QSIPREP_VERSION,
     DEFAULT_QSIRECON_VERSION,
     DEFAULT_MELDGRAPH_VERSION,
@@ -348,6 +350,7 @@ def setup_directories(args) -> tuple[Path, Path, Path]:
     version = (DEFAULT_FS_VERSION if args.tool == 'freesurfer' 
               else DEFAULT_FASTSURFER_VERSION if args.tool == 'fastsurfer'
               else DEFAULT_FMRIPREP_VERSION if args.tool == 'fmriprep'
+              else DEFAULT_ASLPREP_VERSION if args.tool == 'aslprep'
               else DEFAULT_QSIPREP_VERSION if args.tool == 'qsiprep'
               else DEFAULT_QSIRECON_VERSION if args.tool == 'qsirecon'
               else DEFAULT_MELDGRAPH_VERSION if args.tool == 'meld_graph'
@@ -797,6 +800,115 @@ def process_fmriprep_subject(
             tool_args=tool_args
         )
         launch_and_check(apptainer_cmd, "fMRIPrep", participant_desc)
+
+    return True
+
+def process_aslprep_subject(
+    layout: BIDSLayout,
+    participant_label: str,
+    args,
+    dataset_rawdata: Path,
+    dataset_derivatives: Path,
+    apptainer_img: str,
+    dataset_code: Optional[Path] = None
+) -> bool:
+    """Process a single subject with ASLPrep.
+
+    Mirrors the fMRIPrep processing logic: reuses pre-computed FreeSurfer
+    outputs when available (with fallback across sessions), and requires
+    them by default unless --aslprep-reconall is passed. Also mirrors
+    QSIRecon by binding the dataset code directory at /code so custom
+    config files (e.g. BIDS filter files) can be referenced via --tool-args.
+    """
+    t1w_files = layout.get(
+        subject=participant_label,
+        scope="raw",
+        suffix="T1w",
+        extension=".nii.gz",
+        return_type="filename"
+    )
+
+    if not t1w_files:
+        logger.warning(f"No T1w images found for participant {participant_label}")
+        return False
+
+    asl_files = layout.get(
+        subject=participant_label,
+        scope="raw",
+        suffix="asl",
+        extension=".nii.gz",
+        return_type="filename"
+    )
+
+    if not asl_files:
+        logger.warning(f"No ASL data found for participant {participant_label}")
+        return False
+
+    # Check for existing FreeSurfer output with fallback for multi-session datasets
+    entities = layout.parse_file_entities(t1w_files[0])
+    fs_version = getattr(args, 'fs_version', None) or DEFAULT_ASLPREP_FS_VERSION
+    fs_output_dir, fallback_warning = get_freesurfer_output_with_fallback(
+        derivatives_dir=dataset_derivatives,
+        participant_label=participant_label,
+        version=fs_version,
+        requested_session=entities.get('session'),
+        run=entities.get('run')
+    )
+
+    if fallback_warning:
+        logger.warning(fallback_warning)
+
+    output_subdir = build_bids_subdir(participant_label)
+    output_participant_dir = dataset_derivatives / (
+        args.output_label or
+        f"aslprep_{args.version or DEFAULT_ASLPREP_VERSION}"
+    ) / output_subdir
+
+    if output_participant_dir.exists() and getattr(args, 'skip_existing', False):
+        logger.info(f"Output exists, skipping: {output_participant_dir}")
+        return True
+
+    # ASLPrep requires pre-computed FreeSurfer outputs by default
+    # Users can override with --aslprep-reconall to allow ASLPrep to run FreeSurfer
+    allow_fs_reconall = getattr(args, 'aslprep_reconall', False)
+
+    fs_subject_dir = None
+    if fs_output_dir:
+        logger.info(f"Using existing FreeSurfer output: {fs_output_dir}")
+        fs_subject_dir = fs_output_dir
+    elif allow_fs_reconall:
+        logger.info("No existing FreeSurfer output found, but --aslprep-reconall enabled, will allow ASLPrep to run reconstruction")
+    else:
+        logger.error(
+            f"No FreeSurfer output found for participant {participant_label}. "
+            f"ASLPrep now requires pre-computed FreeSurfer outputs by default. "
+            f"Either run FreeSurfer first with 'ln2t_tools freesurfer' or use "
+            f"'--aslprep-reconall' to allow ASLPrep to run FreeSurfer reconstruction."
+        )
+        return False
+
+    # Build and launch ASLPrep command.
+    # Tool-specific options (--output-spaces, --nprocs, etc.) are passed via --tool-args.
+    output_dir = dataset_derivatives / (args.output_label or f"aslprep_{args.version or DEFAULT_ASLPREP_VERSION}")
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    tool_args = (getattr(args, 'tool_args', '') or '').strip()
+
+    logger.info(f"Running ASLPrep for participant {participant_label}")
+
+    apptainer_cmd = build_apptainer_cmd(
+        tool="aslprep",
+        fs_license=args.fs_license,
+        rawdata=str(dataset_rawdata),
+        derivatives=str(output_dir),
+        participant_label=participant_label,
+        apptainer_img=apptainer_img,
+        fs_subject_dir=str(fs_subject_dir) if fs_subject_dir else None,
+        allow_fs_reconall=allow_fs_reconall,
+        dataset_code=str(dataset_code) if dataset_code else None,
+        tool_args=tool_args
+    )
+    launch_and_check(apptainer_cmd, "ASLPrep", participant_label)
 
     return True
 
@@ -1737,7 +1849,7 @@ def main(args=None) -> None:
 
                 # Process each tool for this dataset
                 for tool, version in tools_to_run.items():
-                    if tool not in ["freesurfer", "fastsurfer", "fmriprep", "qsiprep", "qsirecon", "meld_graph", "cvrmap", "bids_validator", "mri2print", "mriqc"]:
+                    if tool not in ["freesurfer", "fastsurfer", "fmriprep", "aslprep", "qsiprep", "qsirecon", "meld_graph", "cvrmap", "bids_validator", "mri2print", "mriqc"]:
                         logger.warning(f"Unsupported tool {tool} for dataset {dataset}, skipping")
                         continue
                     
@@ -1931,6 +2043,16 @@ def main(args=None) -> None:
                                         args=args,
                                         dataset_rawdata=dataset_rawdata,
                                         dataset_derivatives=dataset_derivatives,
+                                        apptainer_img=apptainer_img
+                                    )
+                                elif tool == "aslprep":
+                                    processed = process_aslprep_subject(
+                                        layout=layout,
+                                        participant_label=participant_label,
+                                        args=args,
+                                        dataset_rawdata=dataset_rawdata,
+                                        dataset_derivatives=dataset_derivatives,
+                                        dataset_code=dataset_code,
                                         apptainer_img=apptainer_img
                                     )
                                 elif tool == "qsiprep":

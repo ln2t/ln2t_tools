@@ -5,7 +5,7 @@ _ln2t_tools_completion() {
     _init_completion || return
 
     # List of tools
-    local tools="freesurfer fastsurfer fmriprep qsiprep qsirecon meld_graph cvrmap bids_validator mri2print mriqc"
+    local tools="freesurfer fastsurfer fmriprep aslprep qsiprep qsirecon meld_graph cvrmap bids_validator mri2print mriqc"
     
     # Function to get dataset name from command line
     _get_dataset_name() {
@@ -51,7 +51,7 @@ _ln2t_tools_completion() {
 
     # Handle options
     case $prev in
-        freesurfer|fastsurfer|fmriprep|qsiprep|qsirecon|meld_graph|cvrmap|bids_validator|mri2print|mriqc)
+        freesurfer|fastsurfer|fmriprep|aslprep|qsiprep|qsirecon|meld_graph|cvrmap|bids_validator|mri2print|mriqc)
             COMPREPLY=( $(compgen -W "--dataset" -- "$cur") )
             return 0
             ;;
@@ -88,6 +88,11 @@ _ln2t_tools_completion() {
             # Add fMRIPrep specific options
             if [[ ${words[1]} == "fmriprep" ]]; then
                 opts+=" --fs-no-reconall --output-spaces --nprocs --omp-nthreads"
+            fi
+
+            # Add ASLPrep specific options
+            if [[ ${words[1]} == "aslprep" ]]; then
+                opts+=" --aslprep-reconall --output-spaces --nprocs --omp-nthreads"
             fi
             
             # Add FreeSurfer specific options
