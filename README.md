@@ -161,6 +161,7 @@ ln2t_tools freesurfer --dataset <dataset_name> \
 
 - **FreeSurfer** - `freesurfer`: Cortical reconstruction and surface-based analysis
 - **fMRIPrep** - `fmriprep`: Functional MRI preprocessing
+- **ASLPrep** - `aslprep`: Arterial spin labeling (ASL) preprocessing and CBF computation
 - **QSIPrep** - `qsiprep`: Diffusion MRI preprocessing
 - **QSIRecon** - `qsirecon`: Diffusion MRI reconstruction
 - **MELD Graph** - `meld_graph`: Lesion detection
@@ -401,7 +402,6 @@ You may also consult the [Tool from Webpage Workflow](docs/agent_workflows/tool_
 
 For advanced topics and detailed configuration, see the following guides:
 
-- [Data Import Guide](docs/data_import.md) - Convert raw neuroimaging data to BIDS format (DICOM, MRS, Physio, MEG)
 - [Adding a New Tool](docs/adding_new_tool.md) - Develop and integrate new neuroimaging pipelines with custom Apptainer recipes
 - [Tool from Webpage Workflow](docs/agent_workflows/tool_from_webpage.md) - Agent-first process to implement a pipeline from a webpage URL
 - [Agent Prompt Template](docs/agent_workflows/agent_prompt_add_tool.md) - Copy/paste prompt for coding agents

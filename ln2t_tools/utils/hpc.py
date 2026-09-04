@@ -256,6 +256,8 @@ def check_apptainer_image_exists_on_hpc(
         tool_owner = "deepmi"
     elif tool == "fmriprep":
         tool_owner = "nipreps"
+    elif tool == "aslprep":
+        tool_owner = "pennlinc"
     elif tool == "qsiprep":
         tool_owner = "pennlinc"
     elif tool == "qsirecon":
@@ -302,6 +304,7 @@ def get_hpc_image_build_command(
         "freesurfer": "freesurfer",
         "fastsurfer": "deepmi",
         "fmriprep": "nipreps",
+        "aslprep": "pennlinc",
         "qsiprep": "pennlinc",
         "qsirecon": "pennlinc",
         "meld_graph": "meldproject",
@@ -340,6 +343,7 @@ def get_tool_owner(tool: str) -> str:
         "freesurfer": "freesurfer",
         "fastsurfer": "deepmi",
         "fmriprep": "nipreps",
+        "aslprep": "pennlinc",
         "qsiprep": "pennlinc",
         "qsirecon": "pennlinc",
         "meld_graph": "meldproject",
@@ -1720,6 +1724,7 @@ def print_download_command(tool: str, dataset: str, args: Any, job_ids: List[str
     version = getattr(args, 'version', {
         'freesurfer': '7.3.2',
         'fmriprep': '25.1.4',
+        'aslprep': '26.0.3',
         'qsiprep': DEFAULT_QSIPREP_VERSION,
         'qsirecon': '1.1.1',
         'meld_graph': 'v2.2.3',

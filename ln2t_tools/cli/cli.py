@@ -17,9 +17,9 @@ from ln2t_tools.utils.defaults import (
 # Import tool registry for dynamic tool loading
 from ln2t_tools.tools import get_all_tools, auto_discover_tools, get_tool_discovery_errors
 
-# Backward-compatible alias for the old minimal verbosity mode.
-MINIMAL = logging.INFO
-logger = logging.getLogger(__name__)
+# Custom logging levels
+MINIMAL = 25  # Between INFO (20) and WARNING (30)
+logging.addLevelName(MINIMAL, "MINIMAL")
 
 
 class Colors:
@@ -59,22 +59,28 @@ class ColoredLoggerFormatter(logging.Formatter):
     LEVEL_COLORS = {
         'DEBUG': Colors.CYAN,
         'INFO': Colors.GREEN,
+        'MINIMAL': Colors.BLUE,
         'WARNING': Colors.YELLOW,
         'ERROR': Colors.RED,
         'CRITICAL': f'{Colors.RED}{Colors.BOLD}',
     }
 
     def format(self, record):
-        # Color the level name.
-        levelname = record.levelname
-        color = self.LEVEL_COLORS.get(levelname, Colors.END)
-
-        # Format message with timestamp and colored level.
-        timestamp = self.formatTime(record, self.datefmt) if hasattr(self, 'datefmt') else None
-        if timestamp:
-            formatted = f"{Colors.BOLD}{timestamp}{Colors.END} - {color}{Colors.BOLD}{levelname}{Colors.END} - {record.getMessage()}"
+        # Get the base formatted message
+        if record.levelname == 'MINIMAL':
+            # For MINIMAL level, just show the message in blue
+            formatted = f"{Colors.BLUE}{record.getMessage()}{Colors.END}"
         else:
-            formatted = f"{color}{Colors.BOLD}{levelname}{Colors.END}: {record.getMessage()}"
+            # Color the level name
+            levelname = record.levelname
+            color = self.LEVEL_COLORS.get(levelname, Colors.END)
+            
+            # Format message with timestamp and colored level
+            timestamp = self.formatTime(record, self.datefmt) if hasattr(self, 'datefmt') else None
+            if timestamp:
+                formatted = f"{Colors.BOLD}{timestamp}{Colors.END} - {color}{Colors.BOLD}{levelname}{Colors.END} - {record.getMessage()}"
+            else:
+                formatted = f"{color}{Colors.BOLD}{levelname}{Colors.END}: {record.getMessage()}"
         
         # Add exception info if present
         if record.exc_info:
@@ -93,13 +99,13 @@ def configure_logging(verbosity: str) -> None:
         One of: 'silent', 'minimal', 'verbose', 'debug'
         
         - silent: Only errors (ERROR level)
-        - minimal: Essential info only (shown as INFO output)
+        - minimal: Essential info only (custom MINIMAL level, 25)
         - verbose: Detailed steps (INFO level, default)
         - debug: Everything including debug messages (DEBUG level)
     """
     level_map = {
         'silent': logging.ERROR,
-        'minimal': logging.INFO,
+        'minimal': MINIMAL,
         'verbose': logging.INFO,
         'debug': logging.DEBUG
     }
@@ -132,17 +138,16 @@ def configure_logging(verbosity: str) -> None:
     root_logger.addHandler(console_handler)
     
     # Configure ln2t_tools and submodule loggers
-    for logger_name in ['ln2t_tools', 'ln2t_tools.cli', 'ln2t_tools.tools', 'ln2t_tools.utils', 'ln2t_tools.import_data']:
+    for logger_name in ['ln2t_tools', 'ln2t_tools.cli', 'ln2t_tools.tools', 'ln2t_tools.utils']:
         module_logger = logging.getLogger(logger_name)
         module_logger.setLevel(level)
         module_logger.propagate = True
 
 
 def log_minimal(logger, message: str) -> None:
-    """Log a message at INFO level.
+    """Log a message at MINIMAL level.
     
-    Use this for essential information that should appear in both minimal and
-    verbose modes.
+    Use this for essential information that should appear even in minimal mode.
     
     Parameters
     ----------
@@ -151,7 +156,7 @@ def log_minimal(logger, message: str) -> None:
     message : str
         Message to log
     """
-    logger.info(message)
+    logger.log(MINIMAL, message)
 
 
 def print_colored_box(title: str, lines: List[str], logger: Optional[logging.Logger] = None, level: int = logging.INFO) -> None:
@@ -520,10 +525,9 @@ def parse_args() -> argparse.Namespace:
       fMRIPrep, QSIPrep, and more.
 
     {Colors.BOLD}Workflow:{Colors.END}
-      1. Import source data to BIDS format
-      2. Run analysis tools on BIDS dataset
-      3. Monitor processing progress
-      4. Manage HPC cluster submissions (optional)
+      1. Run analysis tools on BIDS dataset
+      2. Monitor processing progress
+      3. Manage HPC cluster submissions (optional)
     """)
 
     epilog = textwrap.dedent(f"""
@@ -538,17 +542,6 @@ def parse_args() -> argparse.Namespace:
 
       {Colors.YELLOW}# Show available tools for a specific dataset{Colors.END}
       ln2t_tools freesurfer --help
-
-    {Colors.BOLD}Importing Data:{Colors.END}
-
-      {Colors.YELLOW}# Import all source data (DICOM, physio, MRS) to BIDS{Colors.END}
-      ln2t_tools import --dataset MyStudy --datatype all
-
-      {Colors.YELLOW}# Import only DICOM data{Colors.END}
-      ln2t_tools import --dataset MyStudy --datatype dicom
-
-      {Colors.YELLOW}# Deface anatomical images after import{Colors.END}
-      ln2t_tools import --dataset MyStudy --deface
 
     {Colors.BOLD}Running Analysis Tools:{Colors.END}
 
@@ -690,130 +683,6 @@ def parse_args() -> argparse.Namespace:
         if hasattr(tool_class, 'add_arguments'):
             tool_class.add_arguments(tool_parser)
 
-    # Import subcommand (special case - not a standard tool)
-    parser_import = subparsers.add_parser(
-        'import',
-        help='Import source data to BIDS format (ADMIN ONLY)',
-        description=f"""
-{Colors.BOLD}{Colors.GREEN}╔══════════════════════════════════════════════════════════════════════════════╗
-║                    IMPORT SOURCE DATA TO BIDS                          ║
-╚══════════════════════════════════════════════════════════════════════════════╝{Colors.END}
-
-{Colors.BOLD}Important:{Colors.END}
-  ⚠️  {Colors.BOLD}ADMIN ONLY{Colors.END}
-  This tool is intended for administrators only. It requires:
-    • READ access to sourcedata directory
-    • WRITE access to rawdata directory
-  
-  Standard users should not use this tool.
-
-""",
-        formatter_class=ColoredHelpFormatter
-    )
-    add_common_arguments(parser_import)
-    parser_import.add_argument(
-        "--datatype",
-        choices=["dicom", "physio", "mrs", "meg", "all"],
-        default="all",
-        help="Type of source data to import (default: all). In default mode, MRS/PHYSIO/MEG are enabled only if sourcedata/configs/spec2bids.json, physio.json, and meg2bids.json are present."
-    )
-    parser_import.add_argument(
-        "--session",
-        help="Session label (without 'ses-' prefix) for multi-session datasets"
-    )
-    parser_import.add_argument(
-        "--skip-source-compression",
-        action="store_true",
-        help="Skip compressing source data after import (by default, source is compressed and original deleted)"
-    )
-    parser_import.add_argument(
-        "--deface",
-        action="store_true",
-        help="Deface anatomical images after import"
-    )
-    parser_import.add_argument(
-        "--overwrite",
-        action="store_true",
-        help="Overwrite existing imported data. By default, skips import if participant folder already exists"
-    )
-    parser_import.add_argument(
-        "--import-env",
-        type=Path,
-        help="Path to Python virtual environment for import tools (default: /opt/ln2t/venv/ln2t_tools)"
-    )
-    parser_import.add_argument(
-        "--phys2bids",
-        action="store_true",
-        help="Use phys2bids for physiological data import (default: use in-house processing)"
-    )
-    parser_import.add_argument(
-        "--physio-config",
-        type=Path,
-        help="Path to physiological data configuration file (JSON format with DummyVolumes). "
-             "If not specified, auto-detects from sourcedata/configs/physio.json or physio/config.json"
-    )
-    parser_import.add_argument(
-        "--keep-tmp-files",
-        action="store_true",
-        help="Keep temporary files created by dcm2bids (tmp_dcm2bids directory in rawdata)"
-    )
-    parser_import.add_argument(
-        "--only-uncompressed",
-        action="store_true",
-        help="Only check for uncompressed source data folders (e.g., AB001) and disregard compressed archives (e.g., AB001.tar.gz). "
-             "Useful for avoiding data duplication issues when both uncompressed and compressed versions exist."
-    )
-    # Pre-import and full-import options (for MRS and physio data)
-    parser_import.add_argument(
-        "--pre-import",
-        action="store_true",
-        help="Run pre-import step: gather source files from scanner backup locations. "
-             "Use with --datatype mrs or --datatype physio to specify which data to pre-import."
-    )
-    parser_import.add_argument(
-        "--full",
-        action="store_true",
-        help="Run pre-import followed by import in sequence. For DICOM and MEG data, runs standard import. "
-             "For MRS and PHYSIO data, runs pre-import first, then chains to standard import. "
-             "Participants are auto-discovered from DICOM or specified via --participant-label. "
-             "In default datatype mode, MRS/PHYSIO pre-import is also run automatically when their config files exist."
-    )
-    parser_import.add_argument(
-        "--mrraw-dir",
-        type=Path,
-        help="Path to scanner mrraw directory for MRS (default: /home/ln2t-worker/PETMR/backup/auto/daily_backups/mrraw)"
-    )
-    parser_import.add_argument(
-        "--mrs-tmp-dir",
-        type=Path,
-        help="Path to scanner tmp directory with exam folders for MRS (default: /home/ln2t-worker/PETMR/backup/auto/daily_backups/tmp)"
-    )
-    parser_import.add_argument(
-        "--physio-backup-dir",
-        type=Path,
-        help="Path to physio backup directory (default: $HOME/PETMR/backup/auto/daily_backups/gating)"
-    )
-    parser_import.add_argument(
-        "--pre-import-tolerance-hours",
-        type=float,
-        default=None,
-        help="Time tolerance in hours for finding source files by datetime during pre-import. "
-             "Default: 1.0, or value from PhysioPreImportTolerance in physio config file."
-    )
-    parser_import.add_argument(
-        "--matching-tolerance-sec",
-        type=float,
-        default=None,
-        help="Time tolerance in seconds for matching physio recordings to fMRI runs. "
-             "Default: 35.0, or value from PhysioMatchingTolerance in physio config file. "
-             "GE physio starts 30s before fMRI, so 35s accounts for offset + timing variations."
-    )
-    parser_import.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Show what would be done without actually copying files (for --pre-import)"
-    )
-
     # argparse treats values that start with "-" as potential options for
     # optional arguments, which breaks common usage like:
     #   --tool-args "--ignoreWarnings"
@@ -850,8 +719,7 @@ def setup_terminal_colors() -> None:
         line: Optional[str] = None
     ) -> str:
         """Format warning messages with color."""
-        category_name = getattr(category, "__name__", category.__class__.__name__)
-        return f"{Colors.YELLOW}{filename}:{lineno}: {category_name}: {message}{Colors.END}\n"
+        return f"{Colors.YELLOW}{filename}:{lineno}: {category.__name__}: {message}{Colors.END}\n"
 
     def exception_handler(
         exc_type: type,
@@ -860,7 +728,7 @@ def setup_terminal_colors() -> None:
     ) -> None:
         """Format exception messages with color."""
         tb_str = "".join(traceback.format_exception(exc_type, exc_value, exc_traceback))
-        logger.error("%s", tb_str)
+        print(f"{Colors.RED}{tb_str}{Colors.END}", file=sys.stderr)
 
     warnings.formatwarning = warning_formatter
     sys.excepthook = exception_handler
