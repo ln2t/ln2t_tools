@@ -50,6 +50,7 @@ setup(
     entry_points={
         'console_scripts': [
             'ln2t_tools = ln2t_tools.ln2t_tools:main',
+            'ln2t-code-sync = ln2t_tools.code_sync:main',
         ]},
     include_package_data=True,
     cmdclass={

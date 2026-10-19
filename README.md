@@ -409,3 +409,9 @@ For advanced topics and detailed configuration, see the following guides:
 - [MELD Graph Setup](docs/meld_graph.md) - Advanced configuration for focal cortical dysplasia detection
 
 For general information, see [docs/index.md](docs/index.md).
+
+### Dataset code synchronization
+
+The `ln2t-code-sync` command generates commit messages with local Ollama, commits
+safe dataset-code snapshots, and pushes to the institutional Git server. See the
+[setup, safeguards, and watchdog configuration](docs/code_sync.md).
