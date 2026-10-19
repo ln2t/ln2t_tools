@@ -128,7 +128,7 @@ Typical runtime: 2-6 hours per subject (depending on data)
         participant_label: str,
         args: argparse.Namespace
     ) -> bool:
-        """Check if T1w and BOLD images exist for this participant.
+        """Check that BOLD images exist (T1w is optional) for this participant.
         
         Parameters
         ----------
@@ -154,8 +154,10 @@ Typical runtime: 2-6 hours per subject (depending on data)
         )
         
         if not t1w_files:
-            logger.warning(f"No T1w images found for participant {participant_label}")
-            return False
+            logger.warning(
+                f"No T1w images found for participant {participant_label}; "
+                f"fMRIPrep will run without anatomical data (no FreeSurfer)"
+            )
         
         # Check for BOLD
         func_files = layout.get(
@@ -250,6 +252,12 @@ Typical runtime: 2-6 hours per subject (depending on data)
         
         # Get tool_args from user
         tool_args = getattr(args, 'tool_args', '') or ''
+        has_t1w = layout.get(
+            subject=participant_label, scope="raw", suffix="T1w",
+            extension=".nii.gz", return_type="filename"
+        )
+        if not has_t1w and '--fs-no-reconall' not in tool_args:
+            tool_args = f"{tool_args} --fs-no-reconall".strip()
         
         cmd = build_apptainer_cmd(
             tool="fmriprep",
