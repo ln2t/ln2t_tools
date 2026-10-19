@@ -693,9 +693,14 @@ def process_fmriprep_subject(
         return_type="filename"
     )
     
-    if not t1w_files:
-        logger.warning(f"No T1w images found for participant {participant_label}")
-        return False
+    # fMRIPrep can run without a T1w image (anatomical-less workflow);
+    # in that case FreeSurfer cannot be used and surface processing is disabled.
+    no_t1w = not t1w_files
+    if no_t1w:
+        logger.warning(
+            f"No T1w images found for participant {participant_label}: running fMRIPrep "
+            f"without anatomical data (FreeSurfer will not be used, --fs-no-reconall enforced)"
+        )
 
     # Check for functional data
     func_files = layout.get(
@@ -712,15 +717,18 @@ def process_fmriprep_subject(
 
     # Check for existing FreeSurfer output with fallback for multi-session datasets
     # This handles the case where session A has anat+func, session B has only func
-    entities = layout.parse_file_entities(t1w_files[0])
-    fs_version = getattr(args, 'fs_version', None) or DEFAULT_FMRIPREP_FS_VERSION
-    fs_output_dir, fallback_warning = get_freesurfer_output_with_fallback(
-        derivatives_dir=dataset_derivatives,
-        participant_label=participant_label,
-        version=fs_version,
-        requested_session=entities.get('session'),
-        run=entities.get('run')
-    )
+    if no_t1w:
+        fs_output_dir, fallback_warning = None, None
+    else:
+        entities = layout.parse_file_entities(t1w_files[0])
+        fs_version = getattr(args, 'fs_version', None) or DEFAULT_FMRIPREP_FS_VERSION
+        fs_output_dir, fallback_warning = get_freesurfer_output_with_fallback(
+            derivatives_dir=dataset_derivatives,
+            participant_label=participant_label,
+            version=fs_version,
+            requested_session=entities.get('session'),
+            run=entities.get('run')
+        )
     
     # Log fallback warning if we're using data from a different session
     if fallback_warning:
@@ -741,7 +749,9 @@ def process_fmriprep_subject(
     # Users can override with --fmriprep-reconall to allow fMRIPrep to run FreeSurfer
     allow_fs_reconall = getattr(args, 'fmriprep_reconall', False)
     
-    if fs_output_dir:
+    if no_t1w:
+        fs_subjects_dir = None
+    elif fs_output_dir:
         logger.info(f"Using existing FreeSurfer output: {fs_output_dir}")
         # Pass the raw subject dir to build_apptainer_cmd; staging into a
         # writable copy happens there where work_dir_host is already defined.
@@ -765,6 +775,8 @@ def process_fmriprep_subject(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     base_tool_args = (getattr(args, 'tool_args', '') or '').strip()
+    if no_t1w and '--fs-no-reconall' not in base_tool_args:
+        base_tool_args = f"{base_tool_args} --fs-no-reconall".strip()
     task_labels = getattr(args, 'task', None) or []
 
     if task_labels and re.search(r'(^|\s)--task(?:\s|=)', base_tool_args):
