@@ -277,8 +277,8 @@ def _sync_locked(args, report, repo, gitdir):
         index_lock.unlink(missing_ok=True)
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--code-dir", type=Path, default=Path.home() / "code")
     parser.add_argument("--remote", default="origin")

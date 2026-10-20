@@ -3,6 +3,7 @@
 `ln2t-code-sync` snapshots `~/code/<dataset>-code`, generates a separate commit message
 from each changed file’s complete patch using a local Ollama model, commits each file, and
 pushes to the same branch on `gitlab.ulb.be`. It never scans raw data or derivatives.
+It can also be invoked as `ln2t_tools code-sync`.
 
 Install/update `ln2t_tools` in the environment used by watchdog
 (`/opt/ln2t/venv/ln2t_tools`). Start Ollama locally and download the chosen model
@@ -14,6 +15,7 @@ branch must exist on the remote. The default remote is `origin`.
 ```bash
 ln2t-code-sync --dataset 2020-Big_Dog-e7765b3826bd --dry-run
 ln2t-code-sync --dataset 2020-Big_Dog-e7765b3826bd
+ln2t_tools code-sync --dataset 2020-Big_Dog-e7765b3826bd --dry-run
 ```
 
 Dry run fetches remote metadata and calls Ollama to show the proposed messages,

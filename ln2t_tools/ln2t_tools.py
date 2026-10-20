@@ -2,6 +2,7 @@ import os
 import logging
 import shutil
 import shlex
+import sys
 from typing import Optional, List, Dict
 from pathlib import Path
 import re
@@ -1519,9 +1520,14 @@ def process_meld_harmonization(
     return True
 
 
-def main(args=None) -> None:
+def main(args=None) -> Optional[int]:
     """Main entry point for ln2t_tools."""
     if args is None:
+        if sys.argv[1:2] == ["code-sync"]:
+            from ln2t_tools.code_sync import main as code_sync_main
+
+            return code_sync_main(sys.argv[2:], prog="ln2t-code-sync")
+
         args = parse_args()
         setup_terminal_colors()
         

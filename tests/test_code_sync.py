@@ -3,11 +3,13 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from ln2t_tools import code_sync as sync
+from ln2t_tools import ln2t_tools as cli
 
 
 class Model:
@@ -24,6 +26,13 @@ class Model:
 
 
 class SyncTests(unittest.TestCase):
+    def test_ln2t_tools_code_sync_forwards_arguments_and_status(self):
+        arguments = ['--dataset', '2026-Happy_Dog-abc123', '--dry-run']
+        with patch.object(sys, 'argv', ['ln2t_tools', 'code-sync', *arguments]), \
+                patch.object(sync, 'main', return_value=1) as code_sync_main:
+            self.assertEqual(cli.main(), 1)
+        code_sync_main.assert_called_once_with(arguments, prog='ln2t-code-sync')
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)

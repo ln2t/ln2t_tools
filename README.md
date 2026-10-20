@@ -412,6 +412,7 @@ For general information, see [docs/index.md](docs/index.md).
 
 ### Dataset code synchronization
 
-The `ln2t-code-sync` command generates commit messages with local Ollama, commits
-safe dataset-code snapshots, and pushes to the institutional Git server. See the
+The `ln2t-code-sync` command (also available as `ln2t_tools code-sync`) generates
+commit messages with local Ollama, commits safe dataset-code snapshots, and pushes
+to the institutional Git server. See the
 [setup, safeguards, and watchdog configuration](docs/code_sync.md).
