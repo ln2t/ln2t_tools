@@ -201,6 +201,28 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(status, 0, output)
         self.assertEqual(len(Model.prompts), 2)
 
+    def test_general_dataset_names_commit_and_push(self):
+        for name in ['2022-Naughty_Partridge-b79e-b04bded29e18', 'ds000030', 'study.v2_pilot-01']:
+            with self.subTest(dataset=name):
+                new_repo = self.root / (name + '-code')
+                self.repo.rename(new_repo)
+                self.repo = new_repo
+                self.dataset = name
+                (self.repo / 'analysis.py').write_text(f'dataset = {name!r}\n')
+                status, output = self.run_sync()
+                self.assertEqual(status, 0, output)
+                self.assertIn('Push succeeded', output)
+
+    def test_unsafe_dataset_names_rejected_before_sync(self):
+        for name in ['', '.', '..', '../other', 'a/b', 'a\\b', '/tmp/repo',
+                     '-option', '.hidden', 'two words', 'dataset\n']:
+            with self.subTest(dataset=name), patch.object(sync, 'sync') as run, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    sync.main(['--dataset=' + name])
+                self.assertEqual(error.exception.code, 2)
+                run.assert_not_called()
+
     def test_large_untracked_blocks_everything(self):
         self.change()
         (self.repo / 'scan.nii').write_bytes(b'x' * 2000)

@@ -290,8 +290,8 @@ def main(argv=None, prog=None):
     parser.add_argument("--report-dir", type=Path, default=Path.home() / ".local/state/ln2t-code-sync")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
-    if not re.fullmatch(r"\d{4}-[A-Za-z0-9_]+-[A-Za-z0-9]+", args.dataset):
-        parser.error("Expected dataset name YYYY-Adjective_Animal-identifier")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.dataset):
+        parser.error("Dataset name must start with a letter or digit and contain only letters, digits, dots, underscores or hyphens")
     if args.max_file_mb <= 0 or args.max_diff_bytes <= 0 or args.timeout <= 0:
         parser.error("Limits and timeout must be positive")
     repo_path = (args.code_dir.expanduser() / (args.dataset + "-code")).resolve()

@@ -5,6 +5,13 @@ from each changed file’s complete patch using a local Ollama model, commits ea
 pushes to the same branch on `gitlab.ulb.be`. It never scans raw data or derivatives.
 It can also be invoked as `ln2t_tools code-sync`.
 
+Dataset names need not follow the year/nickname convention: `ds000030`,
+`2022-Naughty_Partridge-b79e-b04bded29e18`, and `study.v2_pilot-01` are accepted.
+Pass the name without the folder’s final `-code` suffix. Names must begin with an
+ASCII letter or digit, followed by letters, digits, dots, underscores or hyphens.
+Path separators, whitespace and leading dots/hyphens are rejected. Watchdog uses
+the same naming rules when discovering `<dataset>-code` folders.
+
 Install/update `ln2t_tools` in the environment used by watchdog
 (`/opt/ln2t/venv/ln2t_tools`). Start Ollama locally and download the chosen model
 under the account running Ollama, for example `ollama pull qwen2.5-coder:7b`.
