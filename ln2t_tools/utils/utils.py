@@ -387,6 +387,7 @@ def ensure_image_exists(
     tool: str,
     version: str,
     apptainer_no_https: bool = False,
+    dry_run: bool = False,
 ) -> Path:
     """Ensure Apptainer image exists and return its path.
     
@@ -397,6 +398,7 @@ def ensure_image_exists(
         apptainer_no_https: If True, pass --no-https to apptainer build when
             pulling docker:// images. This is insecure and should only be used
             in trusted network environments.
+        dry_run: Return the expected image path without building a missing image.
         
     Returns:
         Path to Apptainer image
@@ -452,6 +454,9 @@ def ensure_image_exists(
     # Use the docker tag in the image filename for reproducibility
     image_path = apptainer_dir / f"{tool_owner}.{tool}.{docker_tag}.sif"
     if not image_path.exists():
+        if dry_run:
+            logger.warning("Apptainer image does not exist; dry run will not build it: %s", image_path)
+            return image_path
         logger.warning(
             f"Apptainer image not found: {image_path}\n"
             f"Attempting to build the {tool} image with Docker tag {docker_tag}..."
@@ -838,11 +843,12 @@ def build_apptainer_cmd(tool: str, **options) -> str:
         fs_subject_dir = options.get('fs_subject_dir')  # raw subject dir from host
         if fs_subject_dir:
             staged_subject = fsdir_staging / f"sub-{participant_label}"
-            if fsdir_staging.exists():
-                shutil.rmtree(fsdir_staging)
-            fsdir_staging.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(fs_subject_dir, staged_subject)
-            logger.info(f"Staged writable FreeSurfer tree: {staged_subject}")
+            if not options.get('dry_run', False):
+                if fsdir_staging.exists():
+                    shutil.rmtree(fsdir_staging)
+                fsdir_staging.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(fs_subject_dir, staged_subject)
+                logger.info(f"Staged writable FreeSurfer tree: {staged_subject}")
             bindings.append(f"-B {fsdir_staging}:/fsdir")
             env_flags += " --env SUBJECTS_DIR=/fsdir"
             fs_args = " --fs-subjects-dir /fsdir"
@@ -912,11 +918,12 @@ def build_apptainer_cmd(tool: str, **options) -> str:
         fs_subject_dir = options.get('fs_subject_dir')
         if fs_subject_dir:
             staged_subject = fsdir_staging / f"sub-{participant_label}"
-            if fsdir_staging.exists():
-                shutil.rmtree(fsdir_staging)
-            fsdir_staging.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(fs_subject_dir, staged_subject)
-            logger.info(f"Staged writable FreeSurfer tree: {staged_subject}")
+            if not options.get('dry_run', False):
+                if fsdir_staging.exists():
+                    shutil.rmtree(fsdir_staging)
+                fsdir_staging.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(fs_subject_dir, staged_subject)
+                logger.info(f"Staged writable FreeSurfer tree: {staged_subject}")
             bindings.append(f"-B {fsdir_staging}:/fsdir")
             env_flags += " --env SUBJECTS_DIR=/fsdir"
             fs_args = " --fs-subjects-dir /fsdir"
@@ -1202,6 +1209,7 @@ def launch_apptainer(
     apptainer_cmd: str,
     cleanup_success_dirs: Optional[Iterable[Path]] = None,
     suppress_noncritical_multiprocessing_traceback: bool = False,
+    dry_run: bool = False,
 ) -> int:
     """Launch Apptainer command and return exit code.
     
@@ -1213,10 +1221,15 @@ def launch_apptainer(
         suppress_noncritical_multiprocessing_traceback: Hide the known
             multiprocessing finalizer traceback for ``/tmp/pymp-*`` cleanup.
             Suppressed tracebacks are restored when the process exits non-zero.
+        dry_run: Print the command without launching or cleaning up.
         
     Returns:
         Exit code (0 = success, non-zero = error)
     """
+    if dry_run:
+        print(f"Dry run - Apptainer command (not executed):\n{apptainer_cmd}")
+        return 0
+
     logger.info("=" * 80)
     logger.info("Launching Apptainer container")
     logger.info("=" * 80)

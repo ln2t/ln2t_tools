@@ -371,6 +371,7 @@ def launch_and_check(
     participant_label: str,
     cleanup_success_dirs: Optional[list[Path]] = None,
     suppress_noncritical_multiprocessing_traceback: bool = False,
+    dry_run: bool = False,
 ) -> None:
     """Launch Apptainer command and check for errors.
     
@@ -382,6 +383,7 @@ def launch_and_check(
             successful completion
         suppress_noncritical_multiprocessing_traceback: Whether to suppress
             known non-critical multiprocessing tmpdir traceback noise
+        dry_run: Print the command without launching it
         
     Raises:
         RuntimeError: If the command fails
@@ -390,6 +392,7 @@ def launch_and_check(
         apptainer_cmd=apptainer_cmd,
         cleanup_success_dirs=cleanup_success_dirs,
         suppress_noncritical_multiprocessing_traceback=suppress_noncritical_multiprocessing_traceback,
+        dry_run=dry_run,
     )
 
     if exit_code != 0:
@@ -549,7 +552,7 @@ def process_single_t1w(
         run=entities.get('run'),
         additional_options=" ".join(fs_options)
     )
-    launch_and_check(apptainer_cmd, "FreeSurfer", participant_label)
+    launch_and_check(apptainer_cmd, "FreeSurfer", participant_label, dry_run=getattr(args, 'dry_run', False))
 
 def build_bids_subdir(
     participant_label: str,
@@ -665,7 +668,7 @@ def process_fastsurfer_subject(
 
         # Build and launch FastSurfer command
         apptainer_cmd = build_apptainer_cmd(tool="fastsurfer", **options)
-        launch_and_check(apptainer_cmd, "FastSurfer", participant_label)
+        launch_and_check(apptainer_cmd, "FastSurfer", participant_label, dry_run=getattr(args, 'dry_run', False))
 
     return True
 
@@ -798,9 +801,10 @@ def process_fmriprep_subject(
             fs_subjects_dir=str(fs_subjects_dir) if fs_subjects_dir else None,
             fs_subject_dir=str(fs_subject_dir) if 'fs_subject_dir' in locals() else None,
             allow_fs_reconall=allow_fs_reconall,
+            dry_run=getattr(args, 'dry_run', False),
             tool_args=tool_args
         )
-        launch_and_check(apptainer_cmd, "fMRIPrep", participant_desc)
+        launch_and_check(apptainer_cmd, "fMRIPrep", participant_desc, dry_run=getattr(args, 'dry_run', False))
 
     return True
 
@@ -907,9 +911,10 @@ def process_aslprep_subject(
         fs_subject_dir=str(fs_subject_dir) if fs_subject_dir else None,
         allow_fs_reconall=allow_fs_reconall,
         dataset_code=str(dataset_code) if dataset_code else None,
+        dry_run=getattr(args, 'dry_run', False),
         tool_args=tool_args
     )
-    launch_and_check(apptainer_cmd, "ASLPrep", participant_label)
+    launch_and_check(apptainer_cmd, "ASLPrep", participant_label, dry_run=getattr(args, 'dry_run', False))
 
     return True
 
@@ -986,7 +991,7 @@ def process_mri2print_subject(
         fs_subjects_dir=str(fs_output_dir),
         tool_args=getattr(args, 'tool_args', '')
     )
-    launch_and_check(apptainer_cmd, "mri2print", participant_label)
+    launch_and_check(apptainer_cmd, "mri2print", participant_label, dry_run=getattr(args, 'dry_run', False))
 
     return True
 
@@ -1057,6 +1062,7 @@ def process_qsiprep_subject(
         participant_label,
         cleanup_success_dirs=[output_dir],
         suppress_noncritical_multiprocessing_traceback=True,
+        dry_run=getattr(args, 'dry_run', False),
     )
 
     return True
@@ -1140,6 +1146,7 @@ def process_qsirecon_subject(
         participant_label,
         cleanup_success_dirs=[output_dir],
         suppress_noncritical_multiprocessing_traceback=True,
+        dry_run=getattr(args, 'dry_run', False),
     )
 
     return True
@@ -1780,6 +1787,13 @@ def main(args=None) -> Optional[int]:
         configure_logging(verbosity)
 
     try:
+        if getattr(args, 'dry_run', False) and getattr(args, 'hpc', False):
+            logger.error("--dry-run is not supported with --hpc; no job was submitted")
+            return 2
+        if getattr(args, 'dry_run', False) and getattr(args, 'tool', None) == "meld_graph":
+            logger.error("--dry-run is not supported with MELD Graph")
+            return 2
+
         # Initialize instance manager
         instance_manager = InstanceManager(max_instances=getattr(args, 'max_instances', 10))
         
@@ -1975,7 +1989,8 @@ def main(args=None) -> Optional[int]:
                     
                     try:
                         # Check tool requirements
-                        check_apptainer_is_installed("/usr/bin/apptainer")
+                        if not getattr(args, 'dry_run', False):
+                            check_apptainer_is_installed("/usr/bin/apptainer")
                         
                         # Only check FreeSurfer license for tools that require it
                         # CVRmap does not use FreeSurfer
@@ -2034,6 +2049,7 @@ def main(args=None) -> Optional[int]:
                                 tool,
                                 version,
                                 apptainer_no_https=getattr(args, 'apptainer_no_https', False),
+                                dry_run=getattr(args, 'dry_run', False),
                             )
 
                         # Check if HPC submission is requested
@@ -2120,7 +2136,8 @@ def main(args=None) -> Optional[int]:
                                     if processed is False:
                                         dataset_success = False
                                         continue
-                                log_minimal(logger, f"✓ Successfully ran {tool} on dataset {dataset}")
+                                if not getattr(args, 'dry_run', False):
+                                    log_minimal(logger, f"✓ Successfully ran {tool} on dataset {dataset}")
                             except Exception as e:
                                 logger.error(f"Error running {tool} on dataset {dataset}: {str(e)}")
                                 dataset_success = False
@@ -2240,7 +2257,7 @@ def main(args=None) -> Optional[int]:
                                 if processed is False:
                                     dataset_success = False
                                     continue
-                                if tool != "mriqc" or mriqc_ran_participant:
+                                if not getattr(args, 'dry_run', False) and (tool != "mriqc" or mriqc_ran_participant):
                                     log_minimal(logger, f"✓ Successfully processed participant {participant_label} with {tool}")
                             except Exception as e:
                                 logger.error(f"Error processing participant {participant_label} with {tool}: {str(e)}")
@@ -2262,7 +2279,8 @@ def main(args=None) -> Optional[int]:
                             if not processed:
                                 dataset_success = False
                                 continue
-                            log_minimal(logger, f"✓ Successfully ran group-level analysis with {tool} for dataset {dataset}")
+                            if not getattr(args, 'dry_run', False):
+                                log_minimal(logger, f"✓ Successfully ran group-level analysis with {tool} for dataset {dataset}")
                                 
                     except Exception as e:
                         logger.error(f"Error setting up {tool} for dataset {dataset}: {str(e)}")
@@ -2271,7 +2289,8 @@ def main(args=None) -> Optional[int]:
                         continue
 
                 if dataset_success:
-                    log_minimal(logger, f"✓ Completed processing dataset: {dataset}")
+                    if not getattr(args, 'dry_run', False):
+                        log_minimal(logger, f"✓ Completed processing dataset: {dataset}")
                     successful_datasets.append(dataset)
                 else:
                     logger.warning(f"Completed processing dataset: {dataset} (with some errors)")
@@ -2284,7 +2303,9 @@ def main(args=None) -> Optional[int]:
                 continue
 
         # Report final results
-        if len(datasets_to_process) == 1:
+        if getattr(args, 'dry_run', False) and not failed_datasets:
+            log_minimal(logger, "Dry run completed; no pipeline was launched.")
+        elif len(datasets_to_process) == 1:
             # Single dataset case
             if successful_datasets:
                 log_minimal(logger, f"✓ Successfully processed dataset: {successful_datasets[0]}")

@@ -189,7 +189,7 @@ class MriqcTool(BaseTool):
 
         try:
             cmd_str = cmd[0] if isinstance(cmd, list) and len(cmd) == 1 else ' '.join(cmd)
-            return launch_apptainer(cmd_str) == 0
+            return launch_apptainer(cmd_str, dry_run=getattr(args, 'dry_run', False)) == 0
         except Exception as e:
             logger.error(f"Error processing {participant_label} with MRIQC: {e}")
             return False

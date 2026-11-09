@@ -332,7 +332,7 @@ Typical runtime: 10-30 minutes per subject
             else:
                 logger.info("Task: auto-discover")
                 # Space is now passed via --tool-args; cannot access as attribute
-            launch_apptainer(cmd_str)
+            launch_apptainer(cmd_str, dry_run=getattr(args, 'dry_run', False))
             return True
         except Exception as e:
             logger.error(f"Error processing {participant_label}: {e}")

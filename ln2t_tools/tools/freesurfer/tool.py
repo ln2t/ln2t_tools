@@ -360,7 +360,7 @@ Typical runtime: 6-12 hours per subject
             # Launch
             try:
                 cmd_str = cmd[0] if isinstance(cmd, list) and len(cmd) == 1 else ' '.join(cmd)
-                launch_apptainer(cmd_str)
+                launch_apptainer(cmd_str, dry_run=getattr(args, 'dry_run', False))
             except Exception as e:
                 logger.error(f"Error processing {participant_label}: {e}")
                 success = False

@@ -341,6 +341,12 @@ def add_common_arguments(parser, exclude_participant_label=False):
     processing = parser.add_argument_group(
         f'{Colors.BOLD}Processing Options{Colors.END}'
     )
+
+    processing.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview non-MELD Apptainer commands without running them or building images (not for HPC)"
+    )
     
     processing.add_argument(
         "--max-instances",

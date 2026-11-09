@@ -83,7 +83,7 @@ _ln2t_tools_completion() {
             ;;
         *)
             # Other options based on context
-            local opts="--participant-label --output-label --fs-license --apptainer-dir --version --list-datasets --list-missing --list-instances --max-instances"
+            local opts="--participant-label --output-label --fs-license --apptainer-dir --version --list-datasets --list-missing --list-instances --max-instances --dry-run"
             
             # Add fMRIPrep specific options
             if [[ ${words[1]} == "fmriprep" ]]; then

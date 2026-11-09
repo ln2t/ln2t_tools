@@ -135,6 +135,18 @@ The basic syntax for running any pipeline is (a version is always required):
 ln2t_tools <pipeline_name> --dataset <dataset_name> --version <version> [options]
 ```
 
+To preview the local Apptainer commands without running them:
+
+```bash
+ln2t_tools freesurfer --dataset <dataset_name> --dry-run
+```
+
+The preview still validates inputs and may create preparation directories and
+files. It does not build missing images, stage FreeSurfer copies, launch
+containers, or create success records. Missing images are reported and their
+expected paths are shown in the commands. `--dry-run` is not supported with
+MELD Graph or `--hpc`.
+
 ### Example: FreeSurfer on a Full Dataset
 
 ```bash

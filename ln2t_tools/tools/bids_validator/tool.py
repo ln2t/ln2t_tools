@@ -271,7 +271,10 @@ Typical runtime: A few seconds to minutes depending on dataset size
         # Launch
         try:
             cmd_str = cmd[0] if isinstance(cmd, list) and len(cmd) == 1 else ' '.join(cmd)
-            exit_code = launch_apptainer(cmd_str)
+            dry_run = getattr(args, 'dry_run', False)
+            exit_code = launch_apptainer(cmd_str, dry_run=dry_run)
+            if dry_run:
+                return True
             # BIDS validator returns non-zero if there are validation errors
             # We still consider the run successful if it executed
             if exit_code == 0:

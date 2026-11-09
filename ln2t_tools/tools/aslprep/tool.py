@@ -311,7 +311,7 @@ Typical runtime: 1-3 hours per subject (depending on data)
 
         try:
             cmd_str = cmd[0] if isinstance(cmd, list) and len(cmd) == 1 else ' '.join(cmd)
-            launch_apptainer(cmd_str)
+            launch_apptainer(cmd_str, dry_run=getattr(args, 'dry_run', False))
             return True
         except Exception as e:
             logger.error(f"Error processing {participant_label} with ASLPrep: {e}")

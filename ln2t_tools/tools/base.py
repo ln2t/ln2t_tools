@@ -267,7 +267,7 @@ class BaseTool(ABC):
         try:
             # Join command list into string
             cmd_str = ' '.join(cmd) if isinstance(cmd, list) else cmd
-            launch_apptainer(cmd_str)
+            launch_apptainer(cmd_str, dry_run=getattr(args, 'dry_run', False))
             return True
         except Exception as e:
             logger.error(f"Error processing {participant_label} with {cls.name}: {e}")
