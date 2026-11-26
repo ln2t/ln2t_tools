@@ -124,7 +124,43 @@ def check_blobs(repo, records, limit):
         if len(parts) >= 3 and parts[1] == b"blob" and int(parts[2]) > limit:
             oversized.append(parts[3].decode(errors="replace") if len(parts) == 4 else parts[0].decode())
     if oversized:
-        raise SyncError("Large files detected (nothing committed or pushed): " + ", ".join(oversized))
+        raise SyncError("Oversized files already committed in outgoing history; push blocked. "
+                        "Repair those commits manually (history is not rewritten automatically): " + ", ".join(oversized))
+
+
+def report_oversized(report, skipped, limit):
+    if skipped:
+        report.append(
+            f"WARNING: Skipped {len(skipped)} oversized files "
+            f"(limit {limit / 1024 / 1024:g} MiB); eligible changes will still sync. "
+            "Examples: " + ", ".join(
+                f"{path!r} ({size / 1024 / 1024:.2f} MiB)"
+                for path, size in list(skipped.items())[:5]))
+
+
+def skip_oversized_blobs(repo, head, env, limit, skipped):
+    """Recheck staged blobs after filters/races, retaining HEAD for skipped paths."""
+    changed = set(git(repo, "diff", "--cached", "--name-only", "--no-renames", "-z",
+                      head, env=env).split(b"\0"))
+    entries = []
+    for entry in git(repo, "ls-files", "--stage", "-z", env=env).split(b"\0"):
+        if entry:
+            metadata, path = entry.split(b"\t", 1)
+            mode, oid, stage = metadata.split()
+            if path in changed and mode != b"160000":
+                entries.append((path, oid))
+    if not entries:
+        return
+    sizes = git(repo, "cat-file", "--batch-check=%(objectsize)",
+                input=b"\n".join(oid for _, oid in entries) + b"\n").splitlines()
+    for (path, oid), size in zip(entries, sizes):
+        if int(size) > limit:
+            name = os.fsdecode(path)
+            skipped[name] = int(size)
+            # Newly added files disappear from the temporary index; modified
+            # tracked files revert to their HEAD entry. The worktree is untouched.
+            git(repo, "--literal-pathspecs", "restore", "--staged", "--source", head,
+                "--", name, env=env)
 
 
 def sync(args, report):
@@ -189,6 +225,7 @@ def _sync_locked(args, report, repo, gitdir):
             paths = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split(b"\0")
             selected = []
             excluded = {}
+            skipped = {}
             for raw in paths:
                 if not raw:
                     continue
@@ -199,7 +236,8 @@ def _sync_locked(args, report, repo, gitdir):
                     continue
                 file = repo / path
                 if file.is_file() and not file.is_symlink() and file.stat().st_size > limit:
-                    raise SyncError("Large file detected (nothing committed or pushed): " + repr(path))
+                    skipped[path] = file.stat().st_size
+                    continue
                 selected.append(raw)
             for reason, names in excluded.items():
                 report.append(f"Excluded {len(names)} files ({reason}); examples: " +
@@ -207,13 +245,13 @@ def _sync_locked(args, report, repo, gitdir):
             if selected:
                 git(repo, "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul",
                     input=b"\0".join(selected) + b"\0", env=env)
+            skip_oversized_blobs(repo, head, env, limit, skipped)
+            report_oversized(report, skipped, limit)
             tree = git(repo, "write-tree", env=env).strip().decode()
             entries = git(repo, "ls-tree", "-r", tree).splitlines()
             for entry in entries:
                 if entry.startswith(b"160000 "):
                     raise SyncError("Submodules or embedded repositories require manual review")
-            blobs = b"\n".join(entry.split(b"\t", 1)[0].split()[-1] for entry in entries) + b"\n"
-            check_blobs(repo, git(repo, "cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)", input=blobs), limit)
             changed = git(repo, "diff", "--name-only", "--no-renames", "-z", head, tree).split(b"\0")
             changed = [os.fsdecode(path) for path in changed if path]
             report.append("File changes (A added, M modified, D deleted):\n" +
@@ -285,7 +323,8 @@ def main(argv=None, prog=None):
     parser.add_argument("--model", default="qwen2.5-coder:7b")
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     parser.add_argument("--timeout", type=float, default=180)
-    parser.add_argument("--max-file-mb", type=float, default=10)
+    parser.add_argument("--max-file-mb", type=float, default=10,
+                        help="Skip files above this size in MiB (default: 10)")
     parser.add_argument("--max-diff-bytes", type=int, default=48000)
     parser.add_argument("--report-dir", type=Path, default=Path.home() / ".local/state/ln2t-code-sync")
     parser.add_argument("--dry-run", action="store_true")
