@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -235,8 +236,12 @@ def _sync_locked(args, report, repo, gitdir):
                     excluded.setdefault(reason, []).append(path)
                     continue
                 file = repo / path
-                if file.is_file() and not file.is_symlink() and file.stat().st_size > limit:
-                    skipped[path] = file.stat().st_size
+                try:
+                    info = file.lstat()  # Inspect the entry itself, never a symlink target.
+                except FileNotFoundError:
+                    info = None  # A tracked deletion must still be staged.
+                if info is not None and stat.S_ISREG(info.st_mode) and info.st_size > limit:
+                    skipped[path] = info.st_size
                     continue
                 selected.append(raw)
             for reason, names in excluded.items():

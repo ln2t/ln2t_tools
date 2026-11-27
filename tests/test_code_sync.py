@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -222,6 +223,35 @@ class SyncTests(unittest.TestCase):
                     sync.main(['--dataset=' + name])
                 self.assertEqual(error.exception.code, 2)
                 run.assert_not_called()
+
+    @unittest.skipIf(os.geteuid() == 0, 'Requires an inaccessible directory for this user')
+    def test_symlink_into_private_home_is_not_followed(self):
+        private = self.root / 'private-home'
+        private.mkdir()
+        target = private / 'dataset-code'
+        target.mkdir()
+        link = self.repo / 'dataset-code'
+        link.symlink_to(target, target_is_directory=True)
+        private.chmod(0)
+        self.change()
+        try:
+            status, output = self.run_sync()
+        finally:
+            private.chmod(0o700)
+        self.assertEqual(status, 0, output)
+        self.assertIn('Push succeeded', output)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.git('show', 'HEAD:dataset-code').decode(), str(target))
+        self.assertIn(b'120000 blob', self.git('ls-tree', 'HEAD', 'dataset-code'))
+
+    def test_dangling_symlink_and_deleted_file_remain_supported(self):
+        target = self.root / 'missing'
+        (self.repo / 'broken-link').symlink_to(target)
+        (self.repo / 'analysis.py').unlink()
+        status, output = self.run_sync()
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.git('show', 'HEAD:broken-link').decode(), str(target))
+        self.assertNotIn(b'analysis.py', self.git('ls-tree', '-r', '--name-only', 'HEAD'))
 
     def test_large_untracked_skipped_while_small_changes_push(self):
         self.change()
