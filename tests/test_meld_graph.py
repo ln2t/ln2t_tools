@@ -214,6 +214,8 @@ class MELDGraphTests(unittest.TestCase):
         )
         self.assertIn("--skip-config", command)
         self.assertIn("--skip-download-data", command)
+        self.assertIn("download_data._fetch_url", command)
+        self.assertIn("urlretrieve(url, fname)", command)
         self.assertNotIn("--force-download", command)
 
     def test_cli_registers_workflow_options_and_requires_version(self):

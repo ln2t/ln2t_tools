@@ -454,9 +454,18 @@ def build_meld_graph_command(
     if mode == "download":
         pipeline_args = [
             "python",
-            "scripts/new_patient_pipeline/prepare_classifier.py",
-            "--skip-config",
-            "--skip-download-data",
+            "-c",
+            (
+                "import runpy, sys, urllib.request; "
+                "import meld_graph.download_data as download_data; "
+                "download_data._fetch_url = lambda url, fname: "
+                "urllib.request.urlretrieve(url, fname); "
+                "sys.argv = ['prepare_classifier.py', '--skip-config', "
+                "'--skip-download-data']; "
+                "runpy.run_path("
+                "'scripts/new_patient_pipeline/prepare_classifier.py', "
+                "run_name='__main__')"
+            ),
         ]
     else:
         if not participant_labels:
