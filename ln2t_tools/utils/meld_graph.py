@@ -28,6 +28,22 @@ _HARMONIZATION_FIELDS = [
     "status",
 ]
 
+
+def _get_host_ca_bundle() -> Path:
+    system_bundle = Path("/etc/ssl/certs/ca-certificates.crt")
+    if system_bundle.is_file():
+        return system_bundle.resolve()
+    default_bundle = ssl.get_default_verify_paths().cafile
+    if default_bundle:
+        host_bundle = Path(default_bundle).resolve()
+        if host_bundle.is_file():
+            return host_bundle
+    raise FileNotFoundError(
+        "Could not locate the host system CA bundle required by MELD Graph. "
+        "Check SSL_CERT_FILE and the system certificate store."
+    )
+
+
 _ASSET_DOWNLOAD_SCRIPT = """\
 import hashlib
 import os
@@ -517,12 +533,7 @@ def build_meld_graph_command(
     command = ["apptainer", "exec", "--cleanenv"]
     if use_gpu:
         command.append("--nv")
-    host_ca_bundle = Path(ssl.get_default_verify_paths().cafile or "").resolve()
-    if not host_ca_bundle.is_file():
-        raise FileNotFoundError(
-            "Could not locate the host system CA bundle required by MELD Graph. "
-            "Check SSL_CERT_FILE and the system certificate store."
-        )
+    host_ca_bundle = _get_host_ca_bundle()
     command.extend(
         [
             "--bind",

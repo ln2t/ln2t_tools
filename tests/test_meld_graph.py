@@ -1,5 +1,4 @@
 import csv
-import ssl
 import tempfile
 import unittest
 from pathlib import Path
@@ -202,8 +201,7 @@ class MELDGraphTests(unittest.TestCase):
         self.assertIn("/licenses/fs license.txt:/license.txt:ro", command)
         self.assertIn("/code/meld/license.txt:/meld_license.txt:ro", command)
         self.assertIn(
-            f"{Path(ssl.get_default_verify_paths().cafile).resolve()}"
-            ":/run/host-ca-certificates.pem:ro",
+            "/etc/ssl/certs/ca-certificates.crt:/run/host-ca-certificates.pem:ro",
             command,
         )
         self.assertIn("SSL_CERT_FILE=/run/host-ca-certificates.pem", command)
