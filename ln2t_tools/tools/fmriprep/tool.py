@@ -14,7 +14,6 @@ from typing import List, Optional
 from bids import BIDSLayout
 
 from ln2t_tools.tools.base import BaseTool
-from ln2t_tools.utils.defaults import DEFAULT_FMRIPREP_VERSION, DEFAULT_FS_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +60,6 @@ explicitly provide the --fmriprep-reconall flag.
 
 Typical runtime: 2-6 hours per subject (depending on data)
 """
-    default_version = DEFAULT_FMRIPREP_VERSION
     requires_gpu = False
     
     @classmethod
@@ -201,7 +199,7 @@ Typical runtime: 2-6 hours per subject (depending on data)
         Path
             Full path to output directory
         """
-        version = args.version or cls.default_version
+        version = args.version
         output_label = args.output_label or f"fmriprep_{version}"
         
         return dataset_derivatives / output_label / f"sub-{participant_label}"
@@ -243,7 +241,7 @@ Typical runtime: 2-6 hours per subject (depending on data)
         """
         from ln2t_tools.utils.utils import build_apptainer_cmd
         
-        version = args.version or cls.default_version
+        version = args.version
         output_label = args.output_label or f"fmriprep_{version}"
         output_dir = dataset_derivatives / output_label
         output_dir.mkdir(parents=True, exist_ok=True)

@@ -27,11 +27,23 @@ from ln2t_tools.utils.utils import (
     create_meld_config_json,
     create_meld_dataset_description,
     prepare_meld_input_symlinks,
-    download_meld_weights
 )
 from ln2t_tools.utils.demographics import (
     create_meld_demographics_from_participants,
     validate_meld_demographics
+)
+from ln2t_tools.utils.meld_graph import (
+    build_meld_graph_command,
+    check_meld_graph_gpu,
+    find_harmonization_parameter_file,
+    get_registered_harmonization,
+    harmonizations_table_path,
+    make_harmonization_code,
+    reserve_harmonization,
+    update_harmonization_status,
+    validate_freesurfer_outputs,
+    validate_meld_freesurfer_version,
+    validate_meld_graph_version,
 )
 from ln2t_tools.tools.cvrmap import CvrMapTool
 from ln2t_tools.tools.bids_validator import BidsValidatorTool
@@ -66,8 +78,6 @@ from ln2t_tools.utils.defaults import (
     DEFAULT_ASLPREP_FS_VERSION,
     DEFAULT_QSIPREP_VERSION,
     DEFAULT_QSIRECON_VERSION,
-    DEFAULT_MELDGRAPH_VERSION,
-    DEFAULT_MELD_FS_VERSION,
     DEFAULT_CVRMAP_VERSION,
     DEFAULT_BIDS_VALIDATOR_VERSION,
     DEFAULT_MRI2PRINT_VERSION
@@ -348,18 +358,8 @@ def setup_directories(args) -> tuple[Path, Path, Path]:
     # Resolve symlinks for derivatives as well
     dataset_derivatives = dataset_derivatives.resolve()
     logger.debug(f"Resolved derivatives path: {dataset_derivatives}")
-    version = (DEFAULT_FS_VERSION if args.tool == 'freesurfer' 
-              else DEFAULT_FASTSURFER_VERSION if args.tool == 'fastsurfer'
-              else DEFAULT_FMRIPREP_VERSION if args.tool == 'fmriprep'
-              else DEFAULT_ASLPREP_VERSION if args.tool == 'aslprep'
-              else DEFAULT_QSIPREP_VERSION if args.tool == 'qsiprep'
-              else DEFAULT_QSIRECON_VERSION if args.tool == 'qsirecon'
-              else DEFAULT_MELDGRAPH_VERSION if args.tool == 'meld_graph'
-              else DEFAULT_CVRMAP_VERSION if args.tool == 'cvrmap'
-              else DEFAULT_MRIQC_VERSION if args.tool == 'mriqc'
-              else None)
-    output_dir = dataset_derivatives / (args.output_label or 
-                                      f"{args.tool}_{args.version or version}")
+    version = args.version
+    output_dir = dataset_derivatives / (args.output_label or f"{args.tool}_{version}")
     
     output_dir.mkdir(parents=True, exist_ok=True)
     return dataset_rawdata, dataset_derivatives, output_dir
@@ -458,7 +458,7 @@ def process_single_t1w(
     
     output_participant_dir = dataset_derivatives / (
         args.output_label or 
-        f"freesurfer_{args.version or DEFAULT_FS_VERSION}"
+        f"freesurfer_{args.version}"
     ) / output_subdir
 
     if output_participant_dir.exists() and getattr(args, 'skip_existing', False):
@@ -544,7 +544,7 @@ def process_single_t1w(
         participant_label=participant_label,
         t1w=t1w,
         apptainer_img=apptainer_img,
-        output_label=args.output_label or f"freesurfer_{args.version or DEFAULT_FS_VERSION}",
+        output_label=args.output_label or f"freesurfer_{args.version}",
         session=entities.get('session'),
         run=entities.get('run'),
         additional_options=" ".join(fs_options)
@@ -731,7 +731,7 @@ def process_fmriprep_subject(
     output_subdir = build_bids_subdir(participant_label)
     output_participant_dir = dataset_derivatives / (
         args.output_label or 
-        f"fmriprep_{args.version or DEFAULT_FMRIPREP_VERSION}"
+        f"fmriprep_{args.version}"
     ) / output_subdir
 
     if output_participant_dir.exists() and getattr(args, 'skip_existing', False):
@@ -762,7 +762,7 @@ def process_fmriprep_subject(
 
     # Build and launch fMRIPrep command.
     # Tool-specific options (--output-spaces, --nprocs, etc.) are passed via --tool-args.
-    output_dir = dataset_derivatives / (args.output_label or f"fmriprep_{args.version or DEFAULT_FMRIPREP_VERSION}")
+    output_dir = dataset_derivatives / (args.output_label or f"fmriprep_{args.version}")
     output_dir.mkdir(parents=True, exist_ok=True)
 
     base_tool_args = (getattr(args, 'tool_args', '') or '').strip()
@@ -1194,7 +1194,7 @@ def process_meldgraph_subject(
         
         return True  # Exit early - job is submitted to HPC
     
-    meld_version = args.version or DEFAULT_MELDGRAPH_VERSION
+    meld_version = args.version
     
     # Setup MELD-specific directory structure
     meld_data_dir, meld_config_dir, meld_output_dir = setup_meld_data_structure(
@@ -1228,7 +1228,7 @@ def process_meldgraph_subject(
         logger.info("MELD will use existing FreeSurfer outputs for feature extraction")
     
     if use_precomputed:
-        fs_version = getattr(args, 'fs_version', None) or DEFAULT_MELD_FS_VERSION
+        fs_version = validate_meld_freesurfer_version(getattr(args, 'fs_version', None))
         fs_subject_dir = get_freesurfer_output(
             dataset_derivatives,
             participant_label,
@@ -1239,7 +1239,7 @@ def process_meldgraph_subject(
             logger.warning(
                 f"No FreeSurfer output found for participant {participant_label}. "
                 f"MELD will run FreeSurfer segmentation.\n"
-                f"Note: MELD Graph requires FreeSurfer 7.2.0 or earlier (current default: {DEFAULT_MELD_FS_VERSION})."
+                "Note: MELD Graph requires FreeSurfer 7.2.0 or earlier."
             )
         else:
             # Get the FreeSurfer derivatives directory (freesurfer_7.2.0/)
@@ -1334,7 +1334,7 @@ def process_meld_harmonization(
         logger.error("--harmo-code is required for harmonization")
         return False
     
-    meld_version = args.version or DEFAULT_MELDGRAPH_VERSION
+    meld_version = args.version
     
     # Setup MELD structure
     meld_data_dir, meld_config_dir, meld_output_dir = setup_meld_data_structure(
@@ -1412,7 +1412,7 @@ def process_meld_harmonization(
     skip_feature_extraction = getattr(args, 'skip_feature_extraction', False)
     
     if getattr(args, 'use_precomputed_fs', False):
-        fs_version = getattr(args, 'fs_version', DEFAULT_MELD_FS_VERSION)
+        fs_version = validate_meld_freesurfer_version(getattr(args, 'fs_version', None))
         
         # Check FreeSurfer version compatibility
         if fs_version and float(fs_version.split('.')[0]) > 7 or (
@@ -1520,6 +1520,250 @@ def process_meld_harmonization(
     return True
 
 
+def run_meld_graph_workflow(
+    layout: BIDSLayout,
+    args,
+    dataset_rawdata: Path,
+    dataset_derivatives: Path,
+    dataset_code: Path,
+) -> bool:
+    """Run one MELD Graph mode with explicit versions and validated inputs."""
+    if getattr(args, "hpc", False):
+        logger.warning("MELD Graph HPC functionality is WIP; no job was submitted.")
+        return False
+    if args.output_label:
+        raise ValueError(
+            "--output-label is not supported for MELD Graph; its versioned output "
+            "directory is required for downstream compatibility."
+        )
+    if args.skip_existing and (args.download_weights or args.harmonize):
+        raise ValueError("--skip-existing applies only to MELD Graph prediction runs.")
+
+    version = args.version
+    validate_meld_graph_version(version)
+    meld_base = dataset_derivatives / f"meld_graph_{version}"
+    meld_data_dir, meld_config_dir, meld_output_dir = setup_meld_data_structure(
+        dataset_derivatives, dataset_code, version
+    )
+    create_meld_config_json(
+        meld_config_dir, use_bids=True, include_flair=args.include_flair
+    )
+    create_meld_dataset_description(meld_config_dir, args.dataset)
+
+    meld_license = args.meld_graph_license or dataset_code / "meld" / "license.txt"
+    check_file_exists(args.fs_license)
+    check_file_exists(meld_license)
+    check_apptainer_is_installed()
+
+    if args.download_weights:
+        apptainer_image = ensure_image_exists(
+            args.apptainer_dir,
+            "meld_graph",
+            version,
+            apptainer_no_https=getattr(args, "apptainer_no_https", False),
+        )
+        command = build_meld_graph_command(
+            mode="download",
+            apptainer_image=str(apptainer_image),
+            meld_data_dir=meld_data_dir,
+            fs_license=args.fs_license,
+            meld_license=meld_license,
+            use_gpu=False,
+        )
+        launch_and_check(command, "MELD Graph asset download", "weights")
+        meld_params_dir = meld_data_dir / "meld_params"
+        if not meld_params_dir.is_dir() or not any(meld_params_dir.iterdir()):
+            raise RuntimeError(
+                f"MELD Graph asset download completed but expected assets were not found in "
+                f"{meld_params_dir}"
+            )
+        logger.info(f"MELD Graph assets are available under {meld_data_dir}")
+        return True
+
+    if not getattr(args, "participant_label", None):
+        raise ValueError(
+            "Specify participants with --participant-label for MELD harmonization or prediction."
+        )
+    participant_labels = check_participants_exist(layout, args.participant_label)
+    if not participant_labels:
+        raise ValueError("No valid participants were selected for MELD Graph.")
+    if args.skip_existing and not args.harmonize:
+        reports_dir = meld_output_dir / "predictions_reports"
+        skipped = [
+            label
+            for label in participant_labels
+            if (reports_dir / f"sub-{label}").exists()
+        ]
+        if skipped:
+            logger.info("Skipping existing MELD Graph outputs for: %s", ", ".join(skipped))
+            participant_labels = [label for label in participant_labels if label not in skipped]
+        if not participant_labels:
+            logger.info("All selected participants already have MELD Graph output directories.")
+            return True
+    meld_params_dir = meld_data_dir / "meld_params"
+    if not meld_params_dir.is_dir() or not any(meld_params_dir.iterdir()):
+        raise FileNotFoundError(
+            f"MELD Graph assets are missing from {meld_params_dir}. Download them first with "
+            f"`ln2t_tools meld_graph --dataset {args.dataset} --version {version} "
+            "--download-weights`."
+        )
+
+    freesurfer_version = validate_meld_freesurfer_version(args.fs_version)
+    fs_output_dir = validate_freesurfer_outputs(
+        dataset_derivatives, participant_labels, freesurfer_version
+    )
+    check_meld_graph_gpu(args.no_gpu)
+
+    subjects_list = meld_data_dir / "input" / "subjects_list.txt"
+    subjects_list.write_text(
+        "".join(f"sub-{label}\n" for label in participant_labels),
+        encoding="utf-8",
+    )
+    for participant_label in participant_labels:
+        if not prepare_meld_input_symlinks(
+            meld_data_dir / "input",
+            layout,
+            participant_label,
+            include_flair=args.include_flair,
+        ):
+            raise ValueError(f"Could not prepare MELD input for sub-{participant_label}.")
+
+    table_path = harmonizations_table_path(meld_base)
+    harmonization_code = args.harmonization_code
+    if args.harmonize:
+        if harmonization_code:
+            raise ValueError(
+                "--harmonization-code is generated automatically during --harmonize; "
+                "omit it when fitting parameters."
+            )
+        scanner_label = (args.scanner_label or "").strip()
+        if not scanner_label:
+            raise ValueError("--scanner-label is required with --harmonize.")
+        if len(participant_labels) < 20:
+            logger.warning(
+                "MELD recommends at least 20 subjects for harmonization; "
+                f"the selected cohort has {len(participant_labels)}."
+            )
+        harmonization_code = make_harmonization_code(
+            participant_labels,
+            scanner_label,
+            version,
+            freesurfer_version,
+            args.include_flair,
+        )
+        participants_tsv = dataset_rawdata / "participants.tsv"
+        demographics_path = create_meld_demographics_from_participants(
+            participants_tsv,
+            participant_labels,
+            harmonization_code,
+            meld_data_dir / "input" / f"demographics_{harmonization_code}.csv",
+        )
+        if demographics_path is None or not validate_meld_demographics(demographics_path):
+            raise ValueError(
+                "Could not create valid MELD harmonization demographics from participants.tsv."
+            )
+        apptainer_image = ensure_image_exists(
+            args.apptainer_dir,
+            "meld_graph",
+            version,
+            apptainer_no_https=getattr(args, "apptainer_no_https", False),
+        )
+        expected_parameter_file = (
+            meld_output_dir
+            / "preprocessed_surf_data"
+            / f"MELD_{harmonization_code}_combat_parameters.hdf5"
+        )
+        command = build_meld_graph_command(
+            mode="harmonize",
+            apptainer_image=str(apptainer_image),
+            meld_data_dir=meld_data_dir,
+            fs_license=args.fs_license,
+            meld_license=meld_license,
+            use_gpu=not args.no_gpu,
+            participant_labels=participant_labels,
+            fs_output_dir=fs_output_dir,
+            harmonization_code=harmonization_code,
+            demographics_file=Path(
+                f"/data/input/demographics_{harmonization_code}.csv"
+            ),
+            tool_args=args.tool_args,
+        )
+        reserve_harmonization(
+            table_path=table_path,
+            participant_labels=participant_labels,
+            code=harmonization_code,
+            scanner_label=scanner_label,
+            meld_graph_version=version,
+            freesurfer_version=freesurfer_version,
+            include_flair=args.include_flair,
+            parameter_file=expected_parameter_file,
+        )
+        try:
+            launch_and_check(
+                command,
+                "MELD Graph harmonization",
+                f"{len(participant_labels)} participants",
+            )
+            expected_parameter_file = find_harmonization_parameter_file(
+                meld_data_dir, harmonization_code
+            )
+            if not expected_parameter_file.is_file():
+                raise FileNotFoundError(
+                    "MELD Graph did not produce the expected harmonization parameters: "
+                    f"{expected_parameter_file}"
+                )
+        except Exception:
+            update_harmonization_status(
+                table_path,
+                harmonization_code,
+                "failed",
+                expected_parameter_file,
+            )
+            raise
+        update_harmonization_status(
+            table_path,
+            harmonization_code,
+            "complete",
+            expected_parameter_file,
+        )
+        logger.info(
+            f"Harmonization {harmonization_code} completed and registered in {table_path}"
+        )
+        return True
+
+    if args.scanner_label:
+        raise ValueError("--scanner-label is only valid with --harmonize.")
+    if harmonization_code:
+        get_registered_harmonization(
+            table_path,
+            harmonization_code,
+            version,
+            freesurfer_version,
+            args.include_flair,
+        )
+    apptainer_image = ensure_image_exists(
+        args.apptainer_dir,
+        "meld_graph",
+        version,
+        apptainer_no_https=getattr(args, "apptainer_no_https", False),
+    )
+    command = build_meld_graph_command(
+        mode="predict",
+        apptainer_image=str(apptainer_image),
+        meld_data_dir=meld_data_dir,
+        fs_license=args.fs_license,
+        meld_license=meld_license,
+        use_gpu=not args.no_gpu,
+        participant_labels=participant_labels,
+        fs_output_dir=fs_output_dir,
+        harmonization_code=harmonization_code,
+        tool_args=args.tool_args,
+    )
+    launch_and_check(command, "MELD Graph prediction", ", ".join(participant_labels))
+    logger.info(f"MELD Graph prediction finished for: {', '.join(participant_labels)}")
+    return True
+
+
 def main(args=None) -> Optional[int]:
     """Main entry point for ln2t_tools."""
     if args is None:
@@ -1561,6 +1805,12 @@ def main(args=None) -> Optional[int]:
             tool_name = getattr(args, 'tool', 'unknown')
             tool_version = getattr(args, 'version', None)
             output_label = getattr(args, 'output_label', None)
+            if tool_name == "meld_graph" and output_label:
+                logger.error(
+                    "--output-label is not supported for MELD Graph; its versioned output "
+                    "directory is required for downstream compatibility."
+                )
+                return
             
             missing = get_missing_participants(
                 dataset=args.dataset,
@@ -1572,7 +1822,8 @@ def main(args=None) -> Optional[int]:
             print_missing_participants_report(
                 dataset=args.dataset,
                 tool=tool_name,
-                missing_participants=missing
+                missing_participants=missing,
+                tool_version=tool_version,
             )
             return
 
@@ -1647,17 +1898,7 @@ def main(args=None) -> Optional[int]:
             logger.info(f"Processing dataset: {dataset}")
             
             # Determine tool and version from command line arguments
-            default_version = DEFAULT_FS_VERSION if args.tool == 'freesurfer' else \
-                            DEFAULT_FASTSURFER_VERSION if args.tool == 'fastsurfer' else \
-                            DEFAULT_FMRIPREP_VERSION if args.tool == 'fmriprep' else \
-                            DEFAULT_QSIPREP_VERSION if args.tool == 'qsiprep' else \
-                            DEFAULT_QSIRECON_VERSION if args.tool == 'qsirecon' else \
-                            DEFAULT_MELDGRAPH_VERSION if args.tool == 'meld_graph' else \
-                            DEFAULT_CVRMAP_VERSION if args.tool == 'cvrmap' else \
-                            DEFAULT_BIDS_VALIDATOR_VERSION if args.tool == 'bids_validator' else \
-                            DEFAULT_MRI2PRINT_VERSION if args.tool == 'mri2print' else \
-                            DEFAULT_MRIQC_VERSION if args.tool == 'mriqc' else None
-            tools_to_run = {args.tool: getattr(args, 'version', None) or default_version}
+            tools_to_run = {args.tool: args.version}
             
             logger.info(f"Tools to run for {dataset}: {tools_to_run}")
             
@@ -1672,152 +1913,19 @@ def main(args=None) -> Optional[int]:
                 dataset_code = dataset_code.resolve()
                 logger.debug(f"Resolved code path: {dataset_code}")
 
-                # Handle MELD-specific operations that don't process individual participants
                 if args.tool == "meld_graph":
-                    # Download weights if requested
-                    if getattr(args, 'download_weights', False):
-                        meld_version = args.version or DEFAULT_MELDGRAPH_VERSION
-                        meld_data_dir, _, _ = setup_meld_data_structure(
-                            dataset_derivatives,
-                            dataset_code,
-                            meld_version
-                        )
-                        check_apptainer_is_installed()
-                        apptainer_dir = Path(args.apptainer_dir)
-                        apptainer_img = ensure_image_exists(
-                            apptainer_dir,
-                            args.tool,
-                            meld_version,
-                            apptainer_no_https=getattr(args, 'apptainer_no_https', False),
-                        )
-                        if download_meld_weights(
-                            str(apptainer_img),
-                            meld_data_dir,
-                            str(args.fs_license)
-                        ):
-                            logger.info("MELD weights downloaded successfully")
-                            successful_datasets.append(dataset)
-                            continue
-                        else:
-                            logger.error("Failed to download MELD weights")
-                            failed_datasets.append(dataset)
-                            continue
-                    
-                    # Harmonization workflow
-                    if getattr(args, 'harmonize', False):
-                        # Get participant list from --participant-label arguments
-                        participant_list = args.participant_label if args.participant_label else []
-                        
-                        layout = BIDSLayout(dataset_rawdata)
-                        participant_list = check_participants_exist(layout, participant_list)
-                        if not participant_list:
-                            logger.error(
-                                "No valid participants provided for harmonization. "
-                                "Use --participant-label to specify participants, e.g.: "
-                                "--participant-label 01 02 03"
-                            )
-                            failed_datasets.append(dataset)
-                            continue
-                        
-                        # Determine or set harmo code
-                        if not getattr(args, 'harmo_code', None):
-                            preproc_dir = dataset_derivatives / f"meld_graph_{args.version or DEFAULT_MELDGRAPH_VERSION}" / "data" / "output" / "preprocessed_surf_data"
-                            next_idx = 1
-                            if preproc_dir.exists():
-                                for p in preproc_dir.rglob("MELD_H*_combat_parameters.hdf5"):
-                                    m = re.search(r"MELD_H(\d+)_combat_parameters\\.hdf5", p.name)
-                                    if m:
-                                        next_idx = max(next_idx, int(m.group(1)) + 1)
-                            args.harmo_code = f"H{next_idx}"
-                            logger.info(f"Auto-assigned harmonization code: {args.harmo_code}")
-                        
-                        check_apptainer_is_installed()
-                        apptainer_dir = Path(args.apptainer_dir)
-                        apptainer_img = ensure_image_exists(
-                            apptainer_dir,
-                            "meld_graph",
-                            args.version or DEFAULT_MELDGRAPH_VERSION,
-                            apptainer_no_https=getattr(args, 'apptainer_no_https', False),
-                        )
-                        
-                        # Prepare inputs: config, subjects list, demographics
-                        meld_data_dir, meld_config_dir, meld_output_dir = setup_meld_data_structure(
-                            dataset_derivatives,
-                            dataset_code,
-                            args.version or DEFAULT_MELDGRAPH_VERSION
-                        )
-                        create_meld_config_json(meld_config_dir, use_bids=True)
-                        create_meld_dataset_description(meld_config_dir, args.dataset)
-                        
-                        # Subjects list in MELD data root
-                        subjects_list_path = meld_data_dir / "subjects_list.txt"
-                        with open(subjects_list_path, 'w') as f:
-                            for pid in participant_list:
-                                f.write(f"sub-{pid}\n")
-                        logger.info(f"Subjects list written: {subjects_list_path}")
-                        
-                        # Demographics CSV - always auto-generate from participants.tsv
-                        participants_tsv = dataset_rawdata / "participants.tsv"
-                        if not participants_tsv.exists():
-                            logger.error(f"participants.tsv not found: {participants_tsv}")
-                            failed_datasets.append(dataset)
-                            continue
-                        demographics_path = create_meld_demographics_from_participants(
-                            participants_tsv=participants_tsv,
-                            participant_labels=participant_list,
-                            harmo_code=args.harmo_code,
-                            output_path=meld_data_dir / f"demographics_{args.harmo_code}.csv"
-                        )
-                        if demographics_path is None:
-                            logger.error("Failed to create demographics CSV for harmonization")
-                            failed_datasets.append(dataset)
-                            continue
-                        
-                        # Persist harmonization metadata
-                        harmo_dir = dataset_derivatives / f"meld_graph_{args.version or DEFAULT_MELDGRAPH_VERSION}" / "harmonization"
-                        harmo_dir.mkdir(parents=True, exist_ok=True)
-                        meta_path = harmo_dir / f"harmonization_{args.harmo_code}.tsv"
-                        with open(meta_path, 'w') as mf:
-                            mf.write("ID\tHarmoCode\tTimestamp\n")
-                            ts = datetime.now().isoformat(timespec='seconds')
-                            for pid in participant_list:
-                                mf.write(f"sub-{pid}\t{args.harmo_code}\t{ts}\n")
-                        logger.info(f"Saved harmonization record: {meta_path}")
-                        
-                        if getattr(args, 'hpc', False):
-                            # Submit HPC job using meld_graph in harmonize mode
-                            job_id = submit_hpc_job(
-                                tool="meld_graph",
-                                participant_label=args.harmo_code,  # use code for job name label
-                                dataset=dataset,
-                                args=args
-                            )
-                            if job_id:
-                                logger.info(f"Submitted harmonization job {job_id} for {len(participant_list)} subjects")
-                                # Print download command
-                                print_download_command(
-                                    tool="meld_graph",
-                                    dataset=dataset,
-                                    args=args
-                                )
-                                successful_datasets.append(dataset)
-                            else:
-                                logger.error("Failed to submit harmonization job to HPC")
-                                failed_datasets.append(dataset)
-                            continue
-                        else:
-                            # Run locally via container
-                            process_meld_harmonization(
-                                layout=layout,
-                                participant_labels=participant_list,
-                                args=args,
-                                dataset_rawdata=dataset_rawdata,
-                                dataset_derivatives=dataset_derivatives,
-                                dataset_code=dataset_code,
-                                apptainer_img=str(apptainer_img)
-                            )
-                            successful_datasets.append(dataset)
-                            continue
+                    meld_layout = BIDSLayout(dataset_rawdata)
+                    if run_meld_graph_workflow(
+                        layout=meld_layout,
+                        args=args,
+                        dataset_rawdata=dataset_rawdata,
+                        dataset_derivatives=dataset_derivatives,
+                        dataset_code=dataset_code,
+                    ):
+                        successful_datasets.append(dataset)
+                    else:
+                        failed_datasets.append(dataset)
+                    continue
 
                 if args.list_missing:
                     # For list missing, use the first tool specified

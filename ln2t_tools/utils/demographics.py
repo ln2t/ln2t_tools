@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 from typing import List, Optional
 import pandas as pd
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -41,127 +42,105 @@ def create_meld_demographics_from_participants(
     if not participants_tsv.exists():
         logger.error(f"participants.tsv not found: {participants_tsv}")
         return None
-    
-    try:
-        # Read participants.tsv
-        df = pd.read_csv(participants_tsv, sep='\t')
-        logger.info(f"Loaded participants.tsv with {len(df)} subjects")
-        logger.info(f"Available columns: {', '.join(df.columns)}")
-        
-        # Filter to requested participants
-        # participants.tsv has 'participant_id' with 'sub-' prefix
-        requested_ids = [f"sub-{label}" for label in participant_labels]
-        df_filtered = df[df['participant_id'].isin(requested_ids)].copy()
-        
-        if len(df_filtered) == 0:
-            logger.error(f"No participants found in participants.tsv matching: {requested_ids}")
-            return None
-        
-        if len(df_filtered) < len(requested_ids):
-            missing = set(requested_ids) - set(df_filtered['participant_id'])
-            logger.warning(f"Some participants not found in participants.tsv: {missing}")
-        
-        # Check for required columns and map them
-        demographics = pd.DataFrame()
-        
-        # ID column (required)
-        demographics['ID'] = df_filtered['participant_id']
-        
-        # Harmo code (same for all)
-        demographics['Harmo code'] = harmo_code
-        
-        # Group column
-        if 'group' in df_filtered.columns:
-            demographics['Group'] = df_filtered['group'].str.lower()
-            # Ensure values are 'patient' or 'control'
-            valid_groups = demographics['Group'].isin(['patient', 'control'])
-            if not valid_groups.all():
-                invalid = demographics.loc[~valid_groups, 'Group'].unique()
-                logger.warning(
-                    f"Invalid group values found: {invalid}. "
-                    f"MELD expects 'patient' or 'control'. Defaulting to 'patient'."
-                )
-                demographics.loc[~valid_groups, 'Group'] = 'patient'
-        else:
-            logger.warning(
-                "Column 'group' not found in participants.tsv. "
-                "Defaulting all participants to 'patient'."
-            )
-            demographics['Group'] = 'patient'
-        
-        # Age column
-        age_col = None
-        for possible_age_col in ['age', 'Age', 'age_at_preoperative', 'Age at preoperative']:
-            if possible_age_col in df_filtered.columns:
-                age_col = possible_age_col
-                break
-        
-        if age_col:
-            demographics['Age at preoperative'] = pd.to_numeric(
-                df_filtered[age_col], errors='coerce'
-            )
-            # Check for NaN values
-            if demographics['Age at preoperative'].isna().any():
-                missing_age = demographics[demographics['Age at preoperative'].isna()]['ID']
-                logger.error(
-                    f"Missing or invalid age values for: {missing_age.tolist()}. "
-                    f"Age is required for MELD harmonization."
-                )
-                return None
-        else:
-            logger.error(
-                "Age column not found in participants.tsv. "
-                f"Looked for: 'age', 'Age', 'age_at_preoperative'. "
-                f"Available columns: {df_filtered.columns.tolist()}"
-            )
-            return None
-        
-        # Sex column
-        sex_col = None
-        for possible_sex_col in ['sex', 'Sex', 'gender', 'Gender']:
-            if possible_sex_col in df_filtered.columns:
-                sex_col = possible_sex_col
-                break
-        
-        if sex_col:
-            # Normalize sex values to 'male' or 'female'
-            sex_mapping = {
-                'M': 'male', 'm': 'male', 'male': 'male', 'Male': 'male',
-                'F': 'female', 'f': 'female', 'female': 'female', 'Female': 'female'
-            }
-            demographics['Sex'] = df_filtered[sex_col].map(sex_mapping)
-            
-            # Check for invalid values
-            if demographics['Sex'].isna().any():
-                invalid_sex = df_filtered.loc[demographics['Sex'].isna(), ['participant_id', sex_col]]
-                logger.error(
-                    f"Invalid sex values found:\n{invalid_sex}\n"
-                    f"MELD expects 'male' or 'female' (or M/F)."
-                )
-                return None
-        else:
-            logger.error(
-                "Sex column not found in participants.tsv. "
-                f"Looked for: 'sex', 'Sex', 'gender', 'Gender'. "
-                f"Available columns: {df_filtered.columns.tolist()}"
-            )
-            return None
-        
-        # Save demographics file
-        demographics.to_csv(output_path, index=False)
-        logger.info(f"Created MELD demographics file: {output_path}")
-        logger.info(f"Demographics file contains {len(demographics)} subjects")
-        
-        # Show summary
-        logger.info(f"Group distribution: {demographics['Group'].value_counts().to_dict()}")
-        logger.info(f"Sex distribution: {demographics['Sex'].value_counts().to_dict()}")
-        logger.info(f"Age range: {demographics['Age at preoperative'].min():.1f} - {demographics['Age at preoperative'].max():.1f}")
-        
-        return output_path
-        
-    except Exception as e:
-        logger.error(f"Error creating demographics file: {e}", exc_info=True)
+
+    df = pd.read_csv(participants_tsv, sep='\t')
+    if 'participant_id' not in df.columns:
+        logger.error("participants.tsv must contain a 'participant_id' column")
         return None
+
+    requested_ids = [f"sub-{label}" for label in participant_labels]
+    df_filtered = df[df['participant_id'].isin(requested_ids)].copy()
+    found_ids = set(df_filtered['participant_id'])
+    missing_ids = set(requested_ids) - found_ids
+    if missing_ids:
+        logger.error(f"Participants missing from participants.tsv: {sorted(missing_ids)}")
+        return None
+    if df_filtered['participant_id'].duplicated().any():
+        logger.error("participants.tsv contains duplicate participant_id rows for the selected cohort")
+        return None
+
+    demographics = pd.DataFrame()
+    demographics['ID'] = df_filtered['participant_id']
+    demographics['Harmo code'] = harmo_code
+
+    if 'group' not in df_filtered.columns:
+        logger.error("Column 'group' is required in participants.tsv for MELD harmonization.")
+        return None
+    demographics['Group'] = df_filtered['group'].astype("string").str.strip().str.lower()
+    valid_groups = demographics['Group'].isin(['patient', 'control'])
+    if not valid_groups.all():
+        invalid = demographics.loc[~valid_groups, 'Group'].unique()
+        logger.error(f"Invalid group values found: {invalid}. MELD expects 'patient' or 'control'.")
+        return None
+
+    age_col = next(
+        (
+            candidate
+            for candidate in ('age', 'Age', 'age_at_preoperative', 'Age at preoperative')
+            if candidate in df_filtered.columns
+        ),
+        None,
+    )
+    if age_col is None:
+        logger.error(
+            "Age column not found in participants.tsv. "
+            f"Available columns: {df_filtered.columns.tolist()}"
+        )
+        return None
+    demographics['Age at preoperative'] = pd.to_numeric(
+        df_filtered[age_col], errors='coerce'
+    )
+    ages = demographics['Age at preoperative']
+    if ages.isna().any() or not np.isfinite(ages).all() or (ages < 0).any():
+        missing_age = demographics.loc[
+            ages.isna() | ~np.isfinite(ages) | (ages < 0), 'ID'
+        ].tolist()
+        logger.error(f"Missing, invalid, or negative age values for: {missing_age}")
+        return None
+    if demographics['Age at preoperative'].nunique() < 2:
+        logger.error(
+            "Age has zero variance in the selected cohort; MELD ComBat "
+            "harmonization requires demographic variability."
+        )
+        return None
+
+    sex_col = next(
+        (
+            candidate
+            for candidate in ('sex', 'Sex', 'gender', 'Gender')
+            if candidate in df_filtered.columns
+        ),
+        None,
+    )
+    if sex_col is None:
+        logger.error(
+            "Sex column not found in participants.tsv. "
+            f"Available columns: {df_filtered.columns.tolist()}"
+        )
+        return None
+    normalized_sex = df_filtered[sex_col].astype("string").str.strip().str.lower()
+    normalized_sex = normalized_sex.replace({"m": "male", "f": "female"})
+    demographics['Sex'] = normalized_sex
+    if not demographics['Sex'].isin(['male', 'female']).all():
+        invalid = df_filtered.loc[
+            ~demographics['Sex'].isin(['male', 'female']), ['participant_id', sex_col]
+        ]
+        logger.error(
+            f"Invalid sex values found:\n{invalid}\nMELD expects 'male' or 'female' (or M/F)."
+        )
+        return None
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    demographics.to_csv(output_path, index=False)
+    logger.info(f"Created MELD demographics file: {output_path}")
+    logger.info(f"Demographics file contains {len(demographics)} subjects")
+    logger.info(f"Group distribution: {demographics['Group'].value_counts().to_dict()}")
+    logger.info(f"Sex distribution: {demographics['Sex'].value_counts().to_dict()}")
+    logger.info(
+        f"Age range: {demographics['Age at preoperative'].min():.1f} - "
+        f"{demographics['Age at preoperative'].max():.1f}"
+    )
+    return output_path
 
 
 def validate_meld_demographics(demographics_path: Path) -> bool:
@@ -189,8 +168,12 @@ def validate_meld_demographics(demographics_path: Path) -> bool:
             logger.error("Group column must contain only 'patient' or 'control'")
             return False
         
-        if df['Age at preoperative'].isna().any():
-            logger.error("Age at preoperative column contains missing values")
+        ages = pd.to_numeric(df['Age at preoperative'], errors='coerce')
+        if ages.isna().any() or not np.isfinite(ages).all() or (ages < 0).any():
+            logger.error("Age at preoperative must contain finite, non-negative numeric values")
+            return False
+        if ages.nunique() < 2:
+            logger.error("Age at preoperative has zero variance")
             return False
         
         if df['Sex'].isna().any() or not df['Sex'].isin(['male', 'female']).all():

@@ -7,21 +7,23 @@ lesions from structural MRI data.
 Features:
 - GPU-accelerated inference (CPU fallback available)
 - Optional ComBat harmonization for multi-site data
-- Uses precomputed FreeSurfer outputs or runs FreeSurfer internally
+- Requires precomputed, MELD-compatible FreeSurfer outputs
 - Special directory structure for MELD workflow
 """
 
 import argparse
 import logging
+import shlex
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from bids import BIDSLayout
 
 from ln2t_tools.tools.base import BaseTool
-from ln2t_tools.utils.defaults import (
-    DEFAULT_MELDGRAPH_VERSION,
-    DEFAULT_MELD_FS_VERSION
+from ln2t_tools.utils.meld_graph import (
+    build_meld_graph_command,
+    validate_meld_graph_version,
+    validate_meld_freesurfer_version,
 )
 
 logger = logging.getLogger(__name__)
@@ -41,39 +43,48 @@ class MELDGraphTool(BaseTool):
     
     name = "meld_graph"
     description = "MELD Graph lesion detection for focal cortical dysplasia"
-    default_version = DEFAULT_MELDGRAPH_VERSION
     default_image_name = "meld_graph_{version}.sif"
     requires_gpu = True  # GPU by default, --no-gpu for CPU fallback
     
     @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
-        """Add MELD Graph-specific arguments.
-        
-        NOTE: Tool-specific arguments are now passed via --tool-args.
-        This method is kept for compatibility but adds no arguments.
-        
-        MELD Graph accepts the following arguments via --tool-args:
-        
-        FreeSurfer options:
-          --fs-version VERSION      FreeSurfer version to use as input
-          --use-precomputed-fs      Use existing FreeSurfer outputs
-          
-        Model options:
-          --download-weights        Download model weights (run once)
-          --skip-feature-extraction Skip feature extraction if already done
-          
-        Harmonization:
-          --harmonize               Compute harmonization parameters
-          --harmo-code CODE         Scanner harmonization code (e.g., H1, H2)
-          
-        Hardware options:
-          --no-gpu                  Disable GPU, use CPU (slower)
-          --gpu-memory-limit MB     GPU memory split size (default: 128)
-        
-        Args:
-            parser: Argument parser to add arguments to
-        """
-        pass  # Tool-specific args now passed via --tool-args
+        """Add arguments for MELD asset download, harmonization, and prediction."""
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument(
+            "--download-weights",
+            action="store_true",
+            help="Download MELD model assets into this version's derivatives directory",
+        )
+        mode.add_argument(
+            "--harmonize",
+            action="store_true",
+            help="Fit cohort harmonization parameters; requires --scanner-label and participants",
+        )
+        parser.add_argument(
+            "--include-flair",
+            action="store_true",
+            help="Include one BIDS FLAIR image per participant (default uses T1 only)",
+        )
+        parser.add_argument(
+            "--harmonization-code",
+            "--harmo-code",
+            dest="harmonization_code",
+            help="Use a previously registered harmonization for prediction",
+        )
+        parser.add_argument(
+            "--scanner-label",
+            help="Scanner/acquisition protocol label used to identify a calibration cohort",
+        )
+        parser.add_argument(
+            "--meld-graph-license",
+            type=Path,
+            help="MELD Graph license file (default: CODE_DIR/meld/license.txt)",
+        )
+        parser.add_argument(
+            "--no-gpu",
+            action="store_true",
+            help="Run without NVIDIA GPU acceleration",
+        )
     
     @classmethod
     def validate_inputs(
@@ -95,18 +106,33 @@ class MELDGraphTool(BaseTool):
         Returns:
             Tuple of (is_valid, error_message)
         """
-        # Check for T1w data
+        try:
+            validate_meld_graph_version(args.version)
+            validate_meld_freesurfer_version(getattr(args, "fs_version", None))
+        except ValueError as exc:
+            return False, str(exc)
+
         t1w_files = layout.get(
             subject=participant_label,
             suffix='T1w',
-            extension=['nii', 'nii.gz']
+            extension=['.nii', '.nii.gz']
         )
         
         if not t1w_files:
             return False, f"No T1w data found for participant {participant_label}"
-        
-        # Other validations (FreeSurfer existence, harmonization) are now
-        # delegated to the container via --tool-args
+        if len(t1w_files) != 1:
+            return False, f"Expected exactly one T1w image for participant {participant_label}"
+        if args.include_flair:
+            flair_files = layout.get(
+                subject=participant_label,
+                suffix='FLAIR',
+                extension=['.nii', '.nii.gz'],
+            )
+            if len(flair_files) != 1:
+                return False, (
+                    f"--include-flair requires exactly one FLAIR image for "
+                    f"participant {participant_label}"
+                )
         return True, ""
     
     @classmethod
@@ -129,7 +155,7 @@ class MELDGraphTool(BaseTool):
         Returns:
             Path to the output directory
         """
-        version = args.version or cls.default_version
+        version = args.version
         return (
             dataset_derivatives / f"meld_graph_{version}" / "data" / "output" /
             "predictions_reports" / f"sub-{participant_label}"
@@ -165,47 +191,26 @@ class MELDGraphTool(BaseTool):
         Returns:
             List of command components
         """
-        meld_version = args.version or cls.default_version
-        
-        # Get tool_args from user
-        tool_args = getattr(args, 'tool_args', '') or ''
-        
-        # Build basic Apptainer command structure
-        cmd = ["apptainer", "run", "--cleanenv"]
-        
-        # GPU support - check if --no-gpu is in tool_args
-        use_gpu = '--no-gpu' not in tool_args
-        if use_gpu:
-            cmd.extend(["--nv"])  # NVIDIA GPU support
-        
-        # Default GPU memory environment
-        cmd.extend(["--env", "PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128"])
-        
-        # MELD data directory structure
-        meld_data_dir = dataset_derivatives / f"meld_graph_{meld_version}" / "data"
-        
-        # Bind the MELD data directory
-        cmd.extend(["-B", f"{meld_data_dir}:/data"])
-        
-        # Bind FreeSurfer license
-        fs_license = str(args.fs_license)
-        cmd.extend(["-B", f"{fs_license}:/opt/freesurfer/license.txt"])
-        
-        # Add the container image
-        cmd.append(apptainer_img)
-        
-        # Add MELD command and basic arguments
-        cmd.extend([
-            "python", "-m", "scripts.manage_results.run_script_prediction",
-            "--subject-id", f"sub-{participant_label}",
-            "--data-dir", "/data"
-        ])
-        
-        # Append tool-specific args passed via --tool-args
-        if tool_args:
-            cmd.extend(tool_args.split())
-        
-        return cmd
+        meld_data_dir = dataset_derivatives / f"meld_graph_{args.version}" / "data"
+        fs_license = Path(args.fs_license)
+        meld_license = args.meld_graph_license or dataset_code / "meld" / "license.txt"
+        fs_output_dir = (
+            dataset_derivatives / f"freesurfer_{args.fs_version}"
+        )
+        return shlex.split(
+            build_meld_graph_command(
+                mode="predict",
+                apptainer_image=apptainer_img,
+                meld_data_dir=meld_data_dir,
+                fs_license=fs_license,
+                meld_license=meld_license,
+                use_gpu=not args.no_gpu,
+                participant_labels=[participant_label],
+                fs_output_dir=fs_output_dir,
+                harmonization_code=args.harmonization_code,
+                tool_args=args.tool_args,
+            )
+        )
     
     @classmethod
     def get_meld_data_structure(
@@ -232,7 +237,7 @@ class MELDGraphTool(BaseTool):
         meld_base = dataset_derivatives / f"meld_graph_{version}"
         
         meld_data_dir = meld_base / "data"
-        meld_config_dir = meld_base / "config"
+        meld_config_dir = meld_base / "data" / "input"
         meld_output_dir = meld_data_dir / "output"
         
         return meld_data_dir, meld_config_dir, meld_output_dir
@@ -248,4 +253,4 @@ class MELDGraphTool(BaseTool):
             True if harmonization workflow is requested
         """
         tool_args = getattr(args, 'tool_args', '') or ''
-        return '--harmonize' in tool_args
+        return getattr(args, 'harmonize', False) or '--harmonize' in tool_args

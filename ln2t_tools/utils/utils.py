@@ -1311,12 +1311,12 @@ def setup_meld_data_structure(
     - /data/output/predictions_reports/
     - /data/output/fs_outputs/ (for FreeSurfer outputs)
     - /data/output/preprocessed_surf_data/
-    - Config files in separate code directory
-    - Weights and data in derivatives directory
+    - Config files in data/input
+    - MELD-compatible weights and data in the versioned derivatives directory
     
     Args:
         dataset_derivatives: Path to dataset derivatives directory (~/derivatives/{dataset}-derivatives)
-        dataset_code: Path to dataset code directory (~/code/{dataset}-code)
+        dataset_code: Dataset code directory (retained for API compatibility)
         meld_version: MELD Graph version
         
     Returns:
@@ -1326,11 +1326,9 @@ def setup_meld_data_structure(
     meld_base = dataset_derivatives / f"meld_graph_{meld_version}"
     meld_data_dir = meld_base / "data"
     
-    # Config files stay in code directory
-    meld_config_dir = dataset_code / f"meld_graph_{meld_version}" / "config"
-    
     # Create structure
     meld_input_dir = meld_data_dir / "input"
+    meld_config_dir = meld_input_dir
     meld_output_dir = meld_data_dir / "output"
     
     meld_input_dir.mkdir(parents=True, exist_ok=True)
@@ -1342,7 +1340,7 @@ def setup_meld_data_structure(
     (meld_output_dir / "fs_outputs").mkdir(exist_ok=True)
     (meld_output_dir / "preprocessed_surf_data").mkdir(exist_ok=True)
     
-    # Note: meld_params directory will be created by download_meld_weights()
+    # Note: meld_params is created by MELD's prepare_classifier.py
     # when it downloads the templates (fsaverage_sym, etc.)
     # We don't create it here to avoid the "already exists" check in get_meld_params()
     
@@ -1351,22 +1349,20 @@ def setup_meld_data_structure(
 
 def create_meld_config_json(
     config_dir: Path,
-    use_bids: bool = True
+    use_bids: bool = True,
+    include_flair: bool = False,
 ) -> Path:
     """Create MELD configuration JSON file.
     
     Args:
         config_dir: Directory to save config file
         use_bids: Whether to use BIDS format (default: True)
+        include_flair: Whether the BIDS input configuration includes FLAIR
         
     Returns:
         Path to created config file
     """
     config_file = config_dir / "meld_bids_config.json"
-    
-    if config_file.exists():
-        logger.info(f"MELD config already exists: {config_file}")
-        return config_file
     
     if use_bids:
         config = {
@@ -1374,13 +1370,14 @@ def create_meld_config_json(
                 "session": None,
                 "datatype": "anat",
                 "suffix": "T1w"
-            },
-            "FLAIR": {
+            }
+        }
+        if include_flair:
+            config["FLAIR"] = {
                 "session": None,
                 "datatype": "anat",
                 "suffix": "FLAIR"
             }
-        }
     else:
         # MELD format - simple structure
         config = {
@@ -1424,7 +1421,8 @@ def create_meld_dataset_description(config_dir: Path, dataset_name: str) -> Path
 def prepare_meld_input_symlinks(
     meld_input_dir: Path,
     layout: BIDSLayout,
-    participant_label: str
+    participant_label: str,
+    include_flair: bool = False,
 ) -> bool:
     """Create symlinks in MELD input structure for a participant.
     
@@ -1434,6 +1432,7 @@ def prepare_meld_input_symlinks(
         meld_input_dir: MELD input directory
         layout: BIDS layout
         participant_label: Subject ID
+        include_flair: Link FLAIR only when selected for the run
         
     Returns:
         True if successful, False otherwise
@@ -1444,12 +1443,18 @@ def prepare_meld_input_symlinks(
     t1_files = layout.get(
         subject=participant_label,
         suffix='T1w',
-        extension='.nii.gz',
+        extension=['.nii', '.nii.gz'],
         return_type='filename'
     )
     
     if not t1_files:
-        logger.warning(f"No T1w found for {participant_label}")
+        logger.error(f"No T1w found for sub-{participant_label}")
+        return False
+    if len(t1_files) != 1:
+        logger.error(
+            f"Expected exactly one T1w image for sub-{participant_label}, "
+            f"found {len(t1_files)}. Disambiguate BIDS acquisitions before MELD Graph."
+        )
         return False
     
     # Create T1 directory and symlink
@@ -1457,26 +1462,48 @@ def prepare_meld_input_symlinks(
     t1_dir.mkdir(parents=True, exist_ok=True)
     t1_link = t1_dir / "T1.nii.gz"
     
+    source_t1 = Path(t1_files[0]).resolve()
+    if t1_link.is_symlink() and (
+        not t1_link.exists() or t1_link.resolve() != source_t1
+    ):
+        t1_link.unlink()
+    elif t1_link.exists() and not t1_link.is_symlink():
+        raise FileExistsError(f"Refusing to replace non-symlink MELD input: {t1_link}")
     if not t1_link.exists():
-        t1_link.symlink_to(t1_files[0])
-        logger.info(f"Created T1 symlink for {participant_label}")
-    
-    # Get FLAIR if available
+        t1_link.symlink_to(source_t1)
+        logger.info(f"Created T1 symlink for sub-{participant_label}")
+
     flair_files = layout.get(
         subject=participant_label,
         suffix='FLAIR',
-        extension='.nii.gz',
+        extension=['.nii', '.nii.gz'],
         return_type='filename'
     )
-    
-    if flair_files:
+    flair_link = subject_input_dir / "FLAIR" / "FLAIR.nii.gz"
+    if include_flair:
+        if not flair_files:
+            logger.error(f"--include-flair was requested but no FLAIR image exists for sub-{participant_label}")
+            return False
+        if len(flair_files) != 1:
+            logger.error(
+                f"Expected exactly one FLAIR image for sub-{participant_label}, "
+                f"found {len(flair_files)}. Disambiguate BIDS acquisitions before MELD Graph."
+            )
+            return False
         flair_dir = subject_input_dir / "FLAIR"
         flair_dir.mkdir(parents=True, exist_ok=True)
-        flair_link = flair_dir / "FLAIR.nii.gz"
-        
+        source_flair = Path(flair_files[0]).resolve()
+        if flair_link.is_symlink() and (
+            not flair_link.exists() or flair_link.resolve() != source_flair
+        ):
+            flair_link.unlink()
+        elif flair_link.exists() and not flair_link.is_symlink():
+            raise FileExistsError(f"Refusing to replace non-symlink MELD input: {flair_link}")
         if not flair_link.exists():
-            flair_link.symlink_to(flair_files[0])
-            logger.info(f"Created FLAIR symlink for {participant_label}")
+            flair_link.symlink_to(source_flair)
+            logger.info(f"Created FLAIR symlink for sub-{participant_label}")
+    elif flair_link.is_symlink():
+        flair_link.unlink()
     
     return True
 
@@ -1595,6 +1622,24 @@ def get_missing_participants(
     
     # Find tool derivatives participants
     derivatives_dataset_dir = derivatives_dir / f"{dataset}-derivatives"
+
+    if tool == "meld_graph":
+        tool_output_dir = (
+            derivatives_dataset_dir
+            / f"meld_graph_{tool_version}"
+            / "data"
+            / "output"
+            / "predictions_reports"
+        )
+        if tool_output_dir.is_dir():
+            tool_participants = {
+                subdir.name[4:]
+                for subdir in tool_output_dir.iterdir()
+                if subdir.is_dir() and subdir.name.startswith("sub-")
+            }
+        else:
+            tool_participants = set()
+        return sorted(rawdata_participants - tool_participants)
     
     # Build tool output directory name
     if tool_output_label:
@@ -1637,6 +1682,7 @@ def print_missing_participants_report(
     dataset: str,
     tool: str,
     missing_participants: List[str],
+    tool_version: Optional[str] = None,
     command_prefix: str = "ln2t_tools"
 ) -> None:
     """Print a nicely formatted report of missing participants and suggested command.
@@ -1674,10 +1720,12 @@ def print_missing_participants_report(
     logger.info(f"{'='*70}\n")
     
     # Build suggested command
-    cmd = f"{command_prefix} {tool} --dataset {dataset} --participant-label"
+    cmd = f"{command_prefix} {tool} --dataset {dataset}"
+    if tool_version:
+        cmd += f" --version {tool_version}"
+    cmd += " --participant-label"
     for participant in missing_participants:
         cmd += f" {participant}"
     
     logger.info(cmd)
     logger.info(f"\n{'='*70}\n")
-

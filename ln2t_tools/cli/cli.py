@@ -319,6 +319,7 @@ def add_common_arguments(parser, exclude_participant_label=False):
     
     general.add_argument(
         "--version",
+        required=True,
         help="Tool version to use"
     )
     
@@ -388,7 +389,7 @@ def add_common_arguments(parser, exclude_participant_label=False):
         "--fs-version",
         default=None,
         help="FreeSurfer version to use for input data (when tool depends on FreeSurfer). "
-             "Default: auto-detect latest"
+             "Specify explicitly for pipelines that require precomputed FreeSurfer outputs."
     )
 
 
@@ -732,4 +733,3 @@ def setup_terminal_colors() -> None:
 
     warnings.formatwarning = warning_formatter
     sys.excepthook = exception_handler
-

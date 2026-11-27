@@ -90,18 +90,18 @@ sudo chmod -R 755 /opt/apptainer
 
 **Custom directory** (optional):
 ```bash
-ln2t_tools freesurfer --dataset mydataset --apptainer-dir /path/to/custom/dir
+ln2t_tools freesurfer --dataset mydataset --version 7.3.2 --apptainer-dir /path/to/custom/dir
 ```
 
 ### FreeSurfer License
 
 Some pipelines require a FreeSurfer license (free academic license available at [FreeSurfer Registration](https://surfer.nmr.mgh.harvard.edu/registration.html)).
 
-**Default location:** `~/licenses/license.txt`
+**Default location:** `/opt/freesurfer/.license`
 
 **Custom location:**
 ```bash
-ln2t_tools freesurfer --dataset mydataset --fs-license /path/to/license.txt
+ln2t_tools freesurfer --dataset mydataset --version 7.3.2 --fs-license /path/to/license.txt
 ```
 ### HPC Setup (Optional)
 
@@ -125,24 +125,24 @@ chmod 644 ~/.ssh/id_rsa.pub
 
 Configure your cluster's SSH settings according to your HPC provider's documentation. Most HPC centers provide detailed setup instructions for SSH access. Once configured, you can use HPC features with commands like:
 ```bash
-ln2t_tools <pipeline> --dataset <dataset_name> --hpc \
+ln2t_tools <pipeline> --dataset <dataset_name> --version <version> --hpc \
            --hpc-username <user> --hpc-hostname <host>
 ```
 ## Quick Start
 
-The basic syntax for running any pipeline is:
+The basic syntax for running any pipeline is (a version is always required):
 ```bash
-ln2t_tools <pipeline_name> --dataset <dataset_name> [options]
+ln2t_tools <pipeline_name> --dataset <dataset_name> --version <version> [options]
 ```
 
 ### Example: FreeSurfer on a Full Dataset
 
 ```bash
-ln2t_tools freesurfer --dataset <dataset_name>
+ln2t_tools freesurfer --dataset <dataset_name> --version 7.3.2
 ```
 
 This command will:
-1. Detect the latest FreeSurfer version
+1. Use the explicitly selected FreeSurfer version
 2. Download/install the container if needed
 3. Discover all subjects in the dataset
 4. Check for already-processed subjects
@@ -151,7 +151,7 @@ This command will:
 ### Example: FreeSurfer on Specific Participants
 
 ```bash
-ln2t_tools freesurfer --dataset <dataset_name> \
+ln2t_tools freesurfer --dataset <dataset_name> --version 7.3.2 \
             --participant-label 001 042
 ```
 
@@ -166,6 +166,8 @@ ln2t_tools freesurfer --dataset <dataset_name> \
 - **QSIRecon** - `qsirecon`: Diffusion MRI reconstruction
 - **MELD Graph** - `meld_graph`: Lesion detection
 - **MRIQC** - `mriqc`: MRI quality metrics and reports
+
+All pipeline commands require an explicit `--version`; see [MELD Graph Setup](docs/meld_graph.md) for its asset, harmonization, and prediction workflow.
 
 ## Data and Code Organization
 
@@ -277,7 +279,7 @@ Before running pipelines, ensure:
 ln2t_tools <tool> --dataset <dataset>                # BIDS dataset name
                  --participant-label <labels>       # Process specific participants
                  --output-label <label>              # Custom output directory label
-                 --version <version>                 # Specific tool version
+                 --version <version>                 # Required explicit tool version
                  --max-instances <n>                 # Max parallel processes (default: 4)
                  --tool-args "<args>"                # Pass arguments to the tool
                  --list-missing                      # Show missing participants
@@ -295,7 +297,7 @@ ln2t_tools --list-datasets                           # List available BIDS datas
 ### HPC Options
 
 ```bash
-ln2t_tools <tool> --dataset <dataset> --hpc \
+ln2t_tools <tool> --dataset <dataset> --version <version> --hpc \
            --hpc-username <user> \                   # HPC username
            --hpc-hostname <host> \                   # Cluster hostname (e.g., lyra)
            --hpc-time <HH:MM:SS> \                   # Job time limit (default: 24:00:00)
@@ -325,24 +327,24 @@ ln2t_tools <pipeline> --help
 
 **Run fMRIPrep on a dataset:**
 ```bash
-ln2t_tools fmriprep --dataset mydata --participant-label 001 002 003
+ln2t_tools fmriprep --dataset mydata --version 25.1.4 --participant-label 001 002 003
 ```
 
 **Run QSIPrep with custom output label:**
 ```bash
-ln2t_tools qsiprep --dataset mydata --output-label "my_custom_run"
+ln2t_tools qsiprep --dataset mydata --version 1.1.1 --output-label "my_custom_run"
 ```
 
 **Run MRIQC participant-level and group-level analysis:**
 ```bash
-ln2t_tools mriqc --dataset mydata --participant-level --group-level
+ln2t_tools mriqc --dataset mydata --version 24.0.2 --participant-level --group-level
 ```
 
 ### Using Tool-Specific Arguments
 
 Pass arguments directly to tools using `--tool-args`:
 ```bash
-ln2t_tools qsiprep --dataset mydata --participant-label 001 \
+ln2t_tools qsiprep --dataset mydata --version 1.1.1 --participant-label 001 \
     --tool-args "--output-resolution 1.5"
 ```
 
@@ -354,7 +356,7 @@ For datasets with multiple fMRI tasks, fMRIPrep can load all task data in memory
 You can now apply the same strategy to tasks with `--task`, which launches one fMRIPrep run per task:
 
 ```bash
-ln2t_tools fmriprep --dataset mydata --participant-label 001 002 \
+ln2t_tools fmriprep --dataset mydata --version 25.1.4 --participant-label 001 002 \
     --task rest nback stroop
 ```
 
@@ -368,7 +370,7 @@ Important:
 
 Submit jobs to a cluster:
 ```bash
-ln2t_tools freesurfer --dataset mydata --hpc \
+ln2t_tools freesurfer --dataset mydata --version 7.3.2 --hpc \
            --hpc-username myuser \
            --hpc-hostname lyra \
            --hpc-time 10:00:00
@@ -378,7 +380,7 @@ ln2t_tools freesurfer --dataset mydata --hpc \
 
 List participants that still need processing:
 ```bash
-ln2t_tools fmriprep --dataset mydata --list-missing
+ln2t_tools fmriprep --dataset mydata --version 25.1.4 --list-missing
 ```
 
 This helps when:

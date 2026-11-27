@@ -14,7 +14,6 @@ from typing import List, Optional
 from bids import BIDSLayout
 
 from ln2t_tools.tools.base import BaseTool
-from ln2t_tools.utils.defaults import DEFAULT_FS_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +48,6 @@ improved pial surface estimation.
 
 Typical runtime: 6-12 hours per subject
 """
-    default_version = DEFAULT_FS_VERSION
     requires_gpu = False
 
     @staticmethod
@@ -167,7 +165,7 @@ Typical runtime: 6-12 hours per subject
         Path
             Full path to output directory
         """
-        version = args.version or cls.default_version
+        version = args.version
         output_label = args.output_label or f"freesurfer_{version}"
         
         # Build subject directory
@@ -245,7 +243,7 @@ Typical runtime: 6-12 hours per subject
             additional_contrasts, dataset_rawdata
         )
         
-        version = args.version or cls.default_version
+        version = args.version
         output_label = args.output_label or f"freesurfer_{version}"
         
         # Combine auto-detected options with user-provided tool_args
