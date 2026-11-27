@@ -223,15 +223,76 @@ class SyncTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
                 run.assert_not_called()
 
-    def test_large_untracked_blocks_everything(self):
+    def test_large_untracked_skipped_while_small_changes_push(self):
         self.change()
+        large = self.repo / 'scan.nii'
+        large.write_bytes(b'x' * 2000)
+        status, output = self.run_sync('--max-file-mb', '0.001')
+        self.assertEqual(status, 0, output)
+        self.assertIn('Skipped 1 oversized files', output)
+        self.assertIn("'scan.nii'", output)
+        self.assertIn('Push succeeded', output)
+        self.assertNotIn(b'scan.nii', self.git('ls-tree', '-r', '--name-only', 'HEAD'))
+        self.assertEqual(large.read_bytes(), b'x' * 2000)
+        self.assertEqual(self.git('diff', '--cached'), b'')
+        self.assertNotIn('scan.nii', Model.prompt['prompt'])
+
+    def test_only_large_untracked_files_is_successful_noop(self):
         (self.repo / 'scan.nii').write_bytes(b'x' * 2000)
         old = self.git('rev-parse', 'HEAD')
         status, output = self.run_sync('--max-file-mb', '0.001')
-        self.assertEqual(status, 1)
-        self.assertIn('Large file', output)
+        self.assertEqual(status, 0, output)
+        self.assertIn('Skipped 1 oversized files', output)
+        self.assertIn('Already synchronized', output)
         self.assertEqual(self.git('rev-parse', 'HEAD'), old)
+        self.assertEqual(Model.prompts, [])
+
+    def test_large_tracked_modification_retains_original_blob(self):
+        original = self.git('show', 'HEAD:analysis.py')
+        (self.repo / 'analysis.py').write_bytes(b'x' * 2000)
+        (self.repo / 'config.yaml').write_text('threshold: 2\n')
+        status, output = self.run_sync('--max-file-mb', '0.001')
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.git('show', 'HEAD:analysis.py'), original)
+        self.assertEqual(self.git('show', 'HEAD:config.yaml'), b'threshold: 2\n')
+        self.assertEqual((self.repo / 'analysis.py').read_bytes(), b'x' * 2000)
         self.assertEqual(self.git('diff', '--cached'), b'')
+
+    def test_existing_large_remote_blob_does_not_block_small_changes(self):
+        (self.repo / 'old.bin').write_bytes(b'x' * 2000)
+        self.git('add', '.')
+        self.git('commit', '-m', 'Existing remote data')
+        self.git('push', str(self.remote), 'main')
+        self.change()
+        status, output = self.run_sync('--max-file-mb', '0.001')
+        self.assertEqual(status, 0, output)
+        self.assertIn('Push succeeded', output)
+        self.assertEqual(self.git('show', 'HEAD:old.bin'), b'x' * 2000)
+
+    def test_staged_blob_size_checked_after_clean_filter(self):
+        (self.repo / '.gitattributes').write_text('expanded.txt filter=expand\n')
+        self.git('config', 'filter.expand.clean', "python3 -c 'print(\"x\" * 2000)' ")
+        (self.repo / 'expanded.txt').write_text('small input\n')
+        self.change()
+        status, output = self.run_sync('--max-file-mb', '0.001')
+        self.assertEqual(status, 0, output)
+        self.assertIn("'expanded.txt'", output)
+        self.assertNotIn(b'expanded.txt', self.git('ls-tree', '-r', '--name-only', 'HEAD'))
+        self.assertEqual((self.repo / 'expanded.txt').read_text(), 'small input\n')
+
+    def test_oversized_warning_in_dry_run_and_repeated_run(self):
+        self.change()
+        (self.repo / 'scan.nii').write_bytes(b'x' * 2000)
+        old = self.git('rev-parse', 'HEAD')
+        status, output = self.run_sync('--max-file-mb', '0.001', '--dry-run')
+        self.assertEqual(status, 0, output)
+        self.assertIn('Skipped 1 oversized files', output)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), old)
+        for _ in range(2):
+            status, output = self.run_sync('--max-file-mb', '0.001')
+            self.assertEqual(status, 0, output)
+            self.assertIn('Skipped 1 oversized files', output)
+        self.assertNotIn('Created commit', output)
 
     def test_large_pending_history_blocks_push(self):
         (self.repo / 'scan.nii').write_bytes(b'x' * 2000)
@@ -239,7 +300,7 @@ class SyncTests(unittest.TestCase):
         self.git('commit', '-m', 'Accidental data')
         status, output = self.run_sync('--max-file-mb', '0.001')
         self.assertEqual(status, 1)
-        self.assertIn('Large files detected', output)
+        self.assertIn('outgoing history; push blocked', output)
 
     def test_invalid_model_preserves_index(self):
         self.change()
