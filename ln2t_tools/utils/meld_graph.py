@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import shlex
+import ssl
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -516,10 +517,18 @@ def build_meld_graph_command(
     command = ["apptainer", "exec", "--cleanenv"]
     if use_gpu:
         command.append("--nv")
+    host_ca_bundle = Path(ssl.get_default_verify_paths().cafile or "").resolve()
+    if not host_ca_bundle.is_file():
+        raise FileNotFoundError(
+            "Could not locate the host system CA bundle required by MELD Graph. "
+            "Check SSL_CERT_FILE and the system certificate store."
+        )
     command.extend(
         [
             "--bind",
             f"{meld_data_dir}:/data",
+            "--bind",
+            f"{host_ca_bundle}:/run/host-ca-certificates.pem:ro",
             "--bind",
             f"{fs_license}:/license.txt:ro",
             "--bind",
@@ -528,6 +537,12 @@ def build_meld_graph_command(
             "FS_LICENSE=/license.txt",
             "--env",
             "MELD_LICENSE=/meld_license.txt",
+            "--env",
+            "SSL_CERT_FILE=/run/host-ca-certificates.pem",
+            "--env",
+            "REQUESTS_CA_BUNDLE=/run/host-ca-certificates.pem",
+            "--env",
+            "CURL_CA_BUNDLE=/run/host-ca-certificates.pem",
         ]
     )
     if fs_output_dir:

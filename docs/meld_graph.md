@@ -27,7 +27,7 @@ Run once for each MELD Graph version and dataset:
 ln2t_tools meld_graph --dataset mydataset --version v2.2.4 --download-weights
 ```
 
-The setup downloads the official MELD data bundle from GitHub, verifies its SHA-256, and extracts only the model parameters and pretrained model into `data/meld_params/` and `data/models/`. This avoids Figshare's failing asset downloads and leaves the dataset's `data/input/` and `data/output/` untouched. Incomplete existing asset directories are not overwritten. Both license files are made available read-only to the container.
+The setup downloads the official MELD data bundle from GitHub, verifies its SHA-256, and extracts only the model parameters and pretrained model into `data/meld_params/` and `data/models/`. This avoids Figshare's failing asset downloads and leaves the dataset's `data/input/` and `data/output/` untouched. Incomplete existing asset directories are not overwritten. The host system CA bundle is mounted read-only and configured for TLS inside the container, so work-managed CAs already trusted by the host are available to asset downloads. Both license files are also made available read-only to the container.
 
 ## 2. Compute harmonization parameters (optional)
 
