@@ -2,6 +2,8 @@
 
 MELD Graph performs automated FCD (Focal Cortical Dysplasia) lesion detection using FreeSurfer surfaces and deep learning.
 
+The CLI subcommand is `meld_graph`; `meld` is not a supported subcommand.
+
 ## Default Values
 - **Version**: `v2.2.3`
 - **Data directory**: `~/derivatives/{dataset}-derivatives/meld_graph_v2.2.3/`
