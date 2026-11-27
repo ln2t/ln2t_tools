@@ -203,6 +203,19 @@ class MELDGraphTests(unittest.TestCase):
         self.assertIn("/derivatives/freesurfer_7.2.0:/data/output/fs_outputs:ro", command)
         self.assertIn("-harmo_code Habc123", command)
 
+    def test_asset_download_skips_unneeded_test_dataset(self):
+        command = build_meld_graph_command(
+            mode="download",
+            apptainer_image="/images/meld_graph.sif",
+            meld_data_dir=Path("/derivatives/meld/data"),
+            fs_license=Path("/licenses/fs.txt"),
+            meld_license=Path("/licenses/meld.txt"),
+            use_gpu=False,
+        )
+        self.assertIn("--skip-config", command)
+        self.assertIn("--skip-download-data", command)
+        self.assertNotIn("--force-download", command)
+
     def test_cli_registers_workflow_options_and_requires_version(self):
         argv = [
             "ln2t_tools",

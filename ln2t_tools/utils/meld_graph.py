@@ -456,6 +456,7 @@ def build_meld_graph_command(
             "python",
             "scripts/new_patient_pipeline/prepare_classifier.py",
             "--skip-config",
+            "--skip-download-data",
         ]
     else:
         if not participant_labels:
