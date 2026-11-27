@@ -203,7 +203,7 @@ class MELDGraphTests(unittest.TestCase):
         self.assertIn("/derivatives/freesurfer_7.2.0:/data/output/fs_outputs:ro", command)
         self.assertIn("-harmo_code Habc123", command)
 
-    def test_asset_download_skips_unneeded_test_dataset(self):
+    def test_asset_download_uses_verified_official_bundle_without_overwriting_inputs(self):
         command = build_meld_graph_command(
             mode="download",
             apptainer_image="/images/meld_graph.sif",
@@ -212,11 +212,11 @@ class MELDGraphTests(unittest.TestCase):
             meld_license=Path("/licenses/meld.txt"),
             use_gpu=False,
         )
-        self.assertIn("--skip-config", command)
-        self.assertIn("--skip-download-data", command)
-        self.assertIn("download_data._fetch_url", command)
-        self.assertIn("urlretrieve(url, fname)", command)
-        self.assertNotIn("--force-download", command)
+        self.assertIn("releases/download/meld_graph_data/meld_graph_data.zip", command)
+        self.assertIn("f739a9c9b9efbda22dec150a9099929bebb6975177d5dc1771cdb620eb3af466", command)
+        self.assertIn('startswith(("meld_params/", "models/"))', command)
+        self.assertIn('models_dir = data_dir / "models"', command)
+        self.assertNotIn('data_dir / "input"', command)
 
     def test_cli_registers_workflow_options_and_requires_version(self):
         argv = [

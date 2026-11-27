@@ -27,7 +27,7 @@ Run once for each MELD Graph version and dataset:
 ln2t_tools meld_graph --dataset mydataset --version v2.2.4 --download-weights
 ```
 
-The setup downloads MELD's model parameters and pretrained models under the versioned derivative data directory, including `data/meld_params/` and `data/models/`, where the MELD pipeline expects them. It skips MELD's separate demonstration/test dataset and bypasses the upstream progress callback, which can fail when the server reports an empty content length. Download and archive errors still fail the command. Both license files are made available read-only to the container.
+The setup downloads the official MELD data bundle from GitHub, verifies its SHA-256, and extracts only the model parameters and pretrained model into `data/meld_params/` and `data/models/`. This avoids Figshare's failing asset downloads and leaves the dataset's `data/input/` and `data/output/` untouched. Incomplete existing asset directories are not overwritten. Both license files are made available read-only to the container.
 
 ## 2. Compute harmonization parameters (optional)
 

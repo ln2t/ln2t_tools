@@ -27,6 +27,89 @@ _HARMONIZATION_FIELDS = [
     "status",
 ]
 
+_ASSET_DOWNLOAD_SCRIPT = """\
+import hashlib
+import os
+import shutil
+import tempfile
+import urllib.request
+import zipfile
+from pathlib import Path, PurePosixPath
+
+data_dir = Path("/data")
+params_dir = data_dir / "meld_params"
+models_dir = data_dir / "models"
+model_file = models_dir / "23-10-30_LVHZ_dcp/fold_all/best_model.pt"
+model_config = models_dir / "23-10-30_LVHZ_dcp/fold_all/network_parameters.json"
+data_config = models_dir / "23-10-30_LVHZ_dcp/fold_all/data_parameters.json"
+asset_url = "https://github.com/MELDProject/meld_graph/releases/download/meld_graph_data/meld_graph_data.zip"
+expected_sha256 = "f739a9c9b9efbda22dec150a9099929bebb6975177d5dc1771cdb620eb3af466"
+
+if (
+    params_dir.is_dir()
+    and (params_dir / "clip_params_MELD.json").is_file()
+    and (params_dir / "Norm_controls_parameters_nocombat.hdf5").is_file()
+    and model_file.is_file()
+    and model_config.is_file()
+    and data_config.is_file()
+):
+    print("MELD model assets are already installed.")
+elif params_dir.exists() or models_dir.exists():
+    raise RuntimeError(
+        "A partial MELD asset directory already exists under /data; refusing to overwrite it. "
+        "Inspect /data/meld_params and /data/models before retrying."
+    )
+else:
+    with tempfile.TemporaryDirectory(prefix="meld_graph_assets_", dir=data_dir) as temporary_dir:
+        temporary_path = Path(temporary_dir)
+        archive_path = temporary_path / "meld_graph_data.zip"
+        extraction_dir = temporary_path / "extracted"
+        extraction_dir.mkdir()
+        print("Downloading the official MELD Graph model asset bundle.")
+        urllib.request.urlretrieve(asset_url, archive_path)
+        hasher = hashlib.sha256()
+        with archive_path.open("rb") as asset_file:
+            for block in iter(lambda: asset_file.read(8 * 1024 * 1024), b""):
+                hasher.update(block)
+        digest = hasher.hexdigest()
+        if digest != expected_sha256:
+            raise RuntimeError(
+                f"MELD asset archive SHA-256 mismatch: expected {expected_sha256}, got {digest}"
+            )
+        with zipfile.ZipFile(archive_path) as archive:
+            selected = [
+                member for member in archive.infolist()
+                if member.filename.startswith(("meld_params/", "models/"))
+            ]
+            for member in selected:
+                member_path = PurePosixPath(member.filename)
+                if member_path.is_absolute() or ".." in member_path.parts:
+                    raise RuntimeError(f"Unsafe path in MELD asset archive: {member.filename}")
+                archive.extract(member, extraction_dir)
+        staged_params = extraction_dir / "meld_params"
+        staged_models = extraction_dir / "models"
+        if not (staged_params / "clip_params_MELD.json").is_file():
+            raise RuntimeError("Official MELD asset archive is missing required parameters.")
+        if not (staged_params / "Norm_controls_parameters_nocombat.hdf5").is_file():
+            raise RuntimeError("Official MELD asset archive is missing normalization parameters.")
+        if not all(
+            (staged_models / "23-10-30_LVHZ_dcp/fold_all" / filename).is_file()
+            for filename in ("best_model.pt", "network_parameters.json", "data_parameters.json")
+        ):
+            raise RuntimeError("Official MELD asset archive is missing the pretrained model.")
+        installed = []
+        try:
+            os.replace(staged_params, params_dir)
+            installed.append(params_dir)
+            os.replace(staged_models, models_dir)
+            installed.append(models_dir)
+        except Exception:
+            for installed_dir in installed:
+                shutil.rmtree(installed_dir)
+            raise
+        print("Installed MELD parameters and pretrained model under /data.")
+"""
+
 
 def _version_tuple(version: str, name: str) -> Tuple[int, int, int]:
     match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", version.strip())
@@ -455,17 +538,7 @@ def build_meld_graph_command(
         pipeline_args = [
             "python",
             "-c",
-            (
-                "import runpy, sys, urllib.request; "
-                "import meld_graph.download_data as download_data; "
-                "download_data._fetch_url = lambda url, fname: "
-                "urllib.request.urlretrieve(url, fname); "
-                "sys.argv = ['prepare_classifier.py', '--skip-config', "
-                "'--skip-download-data']; "
-                "runpy.run_path("
-                "'scripts/new_patient_pipeline/prepare_classifier.py', "
-                "run_name='__main__')"
-            ),
+            _ASSET_DOWNLOAD_SCRIPT,
         ]
     else:
         if not participant_labels:
