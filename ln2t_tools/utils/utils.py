@@ -765,6 +765,7 @@ def build_apptainer_cmd(tool: str, **options) -> str:
 
         cmd = (
             f"apptainer run --cleanenv --containall --writable-tmpfs "
+            f"-B {options['fs_license']}:/usr/local/freesurfer/.license "
             f"-B {options['fs_license']}:/opt/freesurfer/.license "
             f"{versioned_binding}"
             f"-B {options['rawdata']}:/rawdata:ro -B {options['derivatives']}:/derivatives "

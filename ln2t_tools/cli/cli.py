@@ -279,13 +279,20 @@ def print_info(message: str, logger: Optional[logging.Logger] = None, indent: in
     logger.info(f"{prefix}{message}")
 
 
-def add_common_arguments(parser, exclude_participant_label=False):
+def add_common_arguments(
+    parser,
+    exclude_participant_label=False,
+    exclude_dry_run=False,
+    require_version=True,
+):
     """Add arguments common to all tools.
     
     Args:
         parser: argparse parser to add arguments to
         exclude_participant_label: If True, skip adding --participant-label argument
                                    (for dataset-wide tools like bids_validator)
+        exclude_dry_run: If True, leave --dry-run to the subcommand.
+        require_version: If False, make --version optional.
     """
     required = parser.add_argument_group(
         f'{Colors.BOLD}Required Arguments{Colors.END}'
@@ -314,7 +321,7 @@ def add_common_arguments(parser, exclude_participant_label=False):
     
     general.add_argument(
         "--version",
-        required=True,
+        required=require_version,
         help="Tool version to use"
     )
     
@@ -337,11 +344,12 @@ def add_common_arguments(parser, exclude_participant_label=False):
         f'{Colors.BOLD}Processing Options{Colors.END}'
     )
 
-    processing.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Preview non-MELD Apptainer commands without running them or building images (not for HPC)"
-    )
+    if not exclude_dry_run:
+        processing.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Preview non-MELD Apptainer commands without running them or building images (not for HPC)"
+        )
     
     processing.add_argument(
         "--max-instances",
@@ -355,8 +363,9 @@ def add_common_arguments(parser, exclude_participant_label=False):
         type=str,
         default="",
         help="Additional arguments passed directly to the tool container. "
-             "Use quotes with equals sign or after --, e.g., "
-             '--tool-args="--json --ignoreWarnings" or -- --tool-args "--json". '
+             "Quote values beginning with a hyphen, e.g., "
+             '--tool-args "-notal-check" or '
+             '--tool-args="-notal-check". '
              "These arguments are appended verbatim to the container command. "
              "Refer to each tool's documentation for available options."
     )
@@ -717,7 +726,11 @@ def parse_args() -> argparse.Namespace:
 """,
         formatter_class=ColoredHelpFormatter
     )
-    add_common_arguments(parser_import)
+    add_common_arguments(
+        parser_import,
+        exclude_dry_run=True,
+        require_version=False,
+    )
     parser_import.add_argument(
         "--datatype",
         choices=["dicom", "physio", "mrs", "meg", "all"],
