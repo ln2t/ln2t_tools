@@ -12,6 +12,7 @@ DEFAULT_ASLPREP_WORKDIR = Path.home() / Path(".tmp") / Path("ln2t_aslprep_work")
 DEFAULT_RAWDATA = Path.home() / Path("rawdata")
 DEFAULT_DERIVATIVES = Path.home() / Path("derivatives")
 DEFAULT_CODE = Path.home() / Path("code")
+DEFAULT_SOURCEDATA = Path.home() / Path("sourcedata")
 DEFAULT_APPTAINER_DIR = Path("/opt/apptainer")
 
 # Tool versions
