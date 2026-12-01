@@ -34,6 +34,7 @@ class DryRunTests(unittest.TestCase):
 
     def args(self, tool, *extra):
         with patch.object(sys, "argv", ["ln2t_tools", tool, "--dataset", "study",
+                                       "--version", "1.0.0",
                                        "--fs-license", str(self.license), *extra]):
             return parse_args()
 
